@@ -97,12 +97,12 @@ m_size_bytes            = 解析得到的某一个压缩包的字节数
 | --- | --- |
 | `*_region_bits` | CBMD对应的完整区域长度，单位bit |
 | `*_available_bits` | 当前允许读取的有效bit范围 |
-| `*_cursor` | 下一个字段的读取位置 |
+| `header_size_bits` / `*_index_end` | 从包所在边缘算起，分别经过包头和索引后的累计位数 |
 | `*_format_id` | 包内数据格式 |
 | `header_strategy[c]` | 通道c的策略，0为global，1为pair |
 | `index_widths[c][k]` | 通道c的第k个差分实际使用的编码位宽 |
 | `offset_prefix_partial` | 完成前三层求和后的中间结果 |
-| `layout_anchor_start[c]` | 通道c锚点的绝对起始bit |
+| `layout_anchor_start[c]` | 通道c锚点在192bit窗口内的最低bit位置 |
 | `layout_delta_start[c]` | 通道c差分字段的绝对起始bit |
 | `layout_delta_offset[c][k]` | 第k个差分在该通道差分字段中的偏移 |
 | `layout_size_bytes` | 当前包消耗的字节数 |
@@ -166,48 +166,23 @@ plane_base(c) = Σ 前面各通道的 位宽 × 样本数
 
 ## 4. 位流读取与字段定位
 
-### 4.1 take_field()
+### 4.1 package_edge()
 
-| 参数 | 含义 |
-| --- | --- |
-| `src` | 压缩区域 |
-| `bound` | 当前允许读取的bit边界 |
-| `reverse` | 是否从高端向低端推进 |
-| `cursor` | 当前读取位置，函数会更新 |
-| `count` | 字段长度 |
-| `value` | 提取结果，低位对齐 |
-| `bad` | 错误标志，发生错误后保持 |
+`region` 是压缩区域，`region_bits` 是 CBMD 决定的完整区域长度，`reverse` 表示 pkg1。
+pkg0 固定取低端 192bit。pkg1 从 32B、64B、96B 区域的高端选择一段固定的 192bit 切片。
 
-字段最低位置为：
+包头最多 11bit。包头加索引最多 107bit，例如四通道 8bit 格式使用 pair 策略时占
+11 + 96bit。包头、索引和锚点合计最多 179bit，出现在四通道 32bit 格式使用 pair
+策略时，共 11 + 40 + 128bit。索引读取只使用靠近包边缘的 107bit，锚点使用 192bit 窗口。
 
-```systemverilog
-low_bit = reverse ? cursor - count + 1 : cursor;
-```
+pkg0 从窗口低端依次定位字段，pkg1 从窗口高端依次定位字段。两种方向下，
+通道索引字段中的索引 0、差分字段中的差分 0 都位于各自字段的低位。
 
-检查count合法、low_bit非负、`low_bit+count<=bound`后，读取：
+### 4.2 read_delta()
 
-```systemverilog
-value[b] = src[low_bit + b];
-cursor += reverse ? -count : count;
-```
-
-pkg0从区域低端开始向上推进，pkg1从完整区域高端开始向下推进。
-反转的是字段推进方向，字段内部bit顺序没有反转。
-
-例如一次读取整个通道的索引字段，字段内部索引0仍在field_value低位；
-整个通道的差分字段也是差分0位于字段低位。不能把pkg1理解为所有bit逐位倒序。
-
-### 4.2 reserve_field()
-
-该函数使用相同的游标和范围规则，只预留字段位置，不读取数据：
-
-```text
-检查字段范围
-→ 返回字段最低bit
-→ 推进cursor
-```
-
-它用来确定各通道锚点、差分字段的绝对位置。长度为0的差分字段可以合法存在。
+`position` 是差分在完整区域中的最低 bit 位置。高 5 位选择相邻的两个 32bit 字，
+低 5 位在这 64bit 内对齐并取低 32bit。末尾字的高邻字补零。
+后级按实际差分位宽截取，支持字段跨越 32bit 字边界。
 
 ## 5. 第一段：包头与索引
 
@@ -223,14 +198,8 @@ available_bits = min(s_available_bytes × 8, region_bits)
 合法DIC模式：CBMD1为32B，CBMD2～4为64B，CBMD5为96B。
 解析器只接受CBMD1～5；原始模式和Clear在核心中走旁路。
 
-游标初值为：
-
-```systemverilog
-cursor = s_pkg_id ? region_bits - 1 : 0;
-```
-
-pkg1使用完整区域高端，不使用当前已收到数据的高端。96B区域只收到32B时，
-不能把低32B的末尾当成pkg1包头，因此核心等完整区域到齐后才调度pkg1。
+pkg0 从窗口低端固定切片取包头，pkg1 从窗口高端固定切片取包头。
+pkg1 必须等完整区域到齐。96B 区域只收到 32B 时，低 32B 的末尾仍属于区域前缀。
 
 包头按顺序读取：
 
@@ -242,7 +211,7 @@ pkg1使用完整区域高端，不使用当前已收到数据的高端。96B区�
 ```
 
 头部总长为`7+通道数`bit。格式0和15使解析失败。
-读取结束后header_cursor指向索引字段，所有header_*仍是组合结果。
+`header_size_bits` 保存包头位数，也是索引相对包边缘的起点。所有 `header_*` 仍是组合结果。
 
 ### 5.2 parse_indexes()
 
@@ -278,6 +247,10 @@ index_count = strategy ? sample_count / 2 : 1;
 ```
 
 24bit通道用4bit索引，索引15表示完整24bit，并不是16bit。
+
+各通道先独立计算索引区长度，再对长度求和得到各通道的起点。
+每个通道直接从 107bit 窗口取自己的索引字段，字段读取之间没有游标传递。
+若 pkg0 的索引结束位置超过当前有效边界，快照标为解析失败。
 
 每个差分的实际位宽写入`index_next_widths[channel][sample_index]`。
 `sample_index=0`对应锚点之后的第一个差分，最多63个，未使用位置保持0。
@@ -342,32 +315,23 @@ prefix[level+1][k] = prefix[level][k] + prefix[level][k-distance];
 ...
 ```
 
-因此先循环所有通道，用reserve_field()为每个锚点预留width_of()个bit；
-再循环各通道，按其全部差分编码总长预留差分字段。
-函数内部`prefix[3]`表示本段完成三层的结果，实际已包含前段的三层。
+锚点区从索引末尾开始，每个锚点的起点由此前各通道的锚点位宽之和确定。
+差分区从锚点末尾开始，每个通道的起点由此前各通道的差分总位宽之和确定。
+函数内部 `prefix[3]` 表示完成后半三层的结果，已经包含前半三层。
 
-最终得到anchor_start、delta_start和delta_offset，包长由游标变化量决定：
-
-```systemverilog
-used_bits = pkg1 ? region_bits - 1 - cursor : cursor;
-size_bytes = (used_bits + 7) / 8;
-```
-
-包长包含头、索引、锚点、差分，并向上取整到字节。这些结果经过LAYOUT寄存点。
+`anchor_start` 是 192bit 窗口内的低位地址，`delta_start` 是完整区域内的低位地址。
+pkg1 用从高端开始的累计长度换算低位地址。以头、索引、锚点和差分的总长度
+`used_bits` 一次检查可用范围，并用 `(used_bits + 7) / 8` 得到包长。
+长度为 0 的差分字段合法。这些结果经过 LAYOUT 寄存点。
 
 ## 8. 第四段：提取锚点和差分
 
-`extract_samples()`按已计算的位置直接读取锚点：
-
-```systemverilog
-anchor = (region >> anchor_start[channel]) & mask_w(width);
-```
-
-差分绝对位置为：
+`extract_samples()` 在 192bit 边缘窗口内取锚点并按通道样本位宽截取。
+差分通过 `read_delta()` 从相邻 32bit 字中提取：
 
 ```systemverilog
 position = delta_start[channel] + delta_offset[channel][sample_index];
-value = (region >> position) & mask_w(delta_width);
+value = read_delta(region, position) & mask_w(delta_width);
 ```
 
 位宽为0时，差分直接取0；否则进行符号扩展：
