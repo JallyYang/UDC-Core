@@ -20,9 +20,6 @@ module uddc_dec_split
         output logic [1023:0] ctx_raw,
         output logic pkg_valid,
         input logic pkg_ready,
-        input logic pkg_done,
-        input logic pkg_response_valid,
-        input logic pkg_streaming,
         output logic [UNIT_ID_W - 1:0] pkg_unit_id,
         output logic pkg_pkg_id,
         output logic [3:0] pkg_cbmd,
@@ -76,10 +73,8 @@ module uddc_dec_split
     logic [1:0] next_dispatch_state;
     logic input_accepted;
     logic context_accepted;
-    logic package_request_accepted;
     logic package_dispatch_finished;
     logic unit_dispatch_finished;
-    logic parse_waiting;
     logic clear_request_accepted;
     logic bypass_ctx;
     logic load_snapshot;
@@ -95,13 +90,6 @@ module uddc_dec_split
     function automatic int advance(input int slot);
         return slot == int'(UNIT_SLOTS)-1 ? 0 : slot+1;
     endfunction
-
-    // Only non-streaming mode waits for a response before another request.
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) parse_waiting <= 1'b0;
-        else if (pkg_response_valid) parse_waiting <= 1'b0;
-        else if (package_request_accepted) parse_waiting <= 1'b1;
-    end
 
     // FSM part 1: current-state register.
     always_ff @(posedge clk or negedge rst_n) begin
@@ -119,7 +107,7 @@ module uddc_dec_split
             DISPATCH_CTX: begin
                 if (context_accepted && ctx_cbmd != 0) begin
                     if (ctx_cbmd >= 6) next_dispatch_state = DISPATCH_CLEAR;
-                    else if (pkg_streaming && snapshot_enqueued && snapshot_complete)
+                    else if (package_dispatch_finished)
                         next_dispatch_state = DISPATCH_PKG1;
                     else next_dispatch_state = DISPATCH_PKG0;
                 end
@@ -160,13 +148,9 @@ module uddc_dec_split
     assign ctx_cbmd = bypass_ctx ? s_cbmd : cbmd_mem[dispatch_slot];
     assign ctx_raw = ctx_cbmd == 0 ? data_mem[dispatch_slot] : '0;
     assign context_accepted = ctx_valid && ctx_ready;
-    assign package_request_accepted = pkg_valid && pkg_ready;
-    // Streaming production closes when the final snapshot enters the local
-    // queue. The parser may consume that immutable snapshot later.
-    // Non-streaming dispatch still waits for the corresponding response.
+    // Each package finishes dispatch when its final snapshot enters the queue.
     assign snapshot_enqueued = load_snapshot && snapshot_queue_ready;
-    assign package_dispatch_finished = pkg_streaming ?
-        snapshot_enqueued && snapshot_complete : pkg_response_valid && pkg_done;
+    assign package_dispatch_finished = snapshot_enqueued && snapshot_complete;
     always_comb begin
         clear_valid = dispatch_state == DISPATCH_CLEAR;
     end
@@ -182,19 +166,10 @@ module uddc_dec_split
         if (snapshot_queue_ready) begin
             if (context_accepted && ctx_cbmd >= 1 && ctx_cbmd <= 5) begin
                 load_snapshot = 1'b1;
-            end else if (pkg_streaming) begin
-                if (dispatch_state == DISPATCH_PKG0)
-                    load_snapshot = snapshot_bytes > offered_bytes;
-                else if (dispatch_state == DISPATCH_PKG1)
-                    load_snapshot = snapshot_complete;
-            end else if ((!pkg_valid || pkg_ready) &&
-                         ((!parse_waiting && !pkg_valid) || pkg_response_valid)) begin
-                // Response-driven mode must not queue speculative requests.
-                if (dispatch_state == DISPATCH_PKG0) begin
-                    if (package_dispatch_finished) load_snapshot = snapshot_complete;
-                    else load_snapshot = snapshot_bytes > offered_bytes;
-                end else if (dispatch_state == DISPATCH_PKG1 && !package_dispatch_finished)
-                    load_snapshot = snapshot_complete && (!pkg_valid || !pkg_pkg_id);
+            end else if (dispatch_state == DISPATCH_PKG0) begin
+                load_snapshot = snapshot_bytes > offered_bytes;
+            end else if (dispatch_state == DISPATCH_PKG1) begin
+                load_snapshot = snapshot_complete;
             end
         end
     end
@@ -235,10 +210,7 @@ module uddc_dec_split
         end
     end
 
-    always_comb begin
-        snapshot_pkg_id = dispatch_state == DISPATCH_PKG1 ||
-                          (!pkg_streaming && dispatch_state == DISPATCH_PKG0 && package_dispatch_finished);
-    end
+    assign snapshot_pkg_id = dispatch_state == DISPATCH_PKG1;
 
     for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : input_completion
         always_ff @(posedge clk or negedge rst_n) begin

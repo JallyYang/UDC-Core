@@ -7,9 +7,6 @@ module uddc_dic_dec
         input logic rst_n,
         input logic s_valid,
         output logic s_ready,
-        output logic s_done,
-        output logic s_response_valid,
-        output logic s_streaming,
         input logic [UNIT_ID_W - 1:0] s_unit_id,
         input logic s_pkg_id,
         input logic [3:0] s_cbmd,
@@ -53,16 +50,11 @@ module uddc_dic_dec
     logic [511:0] c_planes;
     logic [6:0] c_size_bytes;
     logic c_error;
-    // Core mode merges successful prefixes. s_streaming reports whether
-    // optional registers enable that mode; all-bypass uses immediate responses.
-    uddc_channel_split #(.UNIT_ID_W(UNIT_ID_W), .MERGE_PREFIXES(1'b1)) u_parse (
+    uddc_channel_split #(.UNIT_ID_W(UNIT_ID_W)) u_parse (
         .clk(clk),
         .rst_n(rst_n),
         .s_valid(s_valid),
         .s_ready(s_ready),
-        .s_done(s_done),
-        .s_response_valid(s_response_valid),
-        .s_streaming(s_streaming),
         .s_unit_id(s_unit_id),
         .s_pkg_id(s_pkg_id),
         .s_cbmd(s_cbmd),

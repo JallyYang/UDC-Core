@@ -24,10 +24,10 @@
 当前编码器采用 [32B 分拍编码路径](docs/UDC_STREAMING.md)，Clear 与 DIC 并行，
 Clear 命中也等待已启动的两个 DIC 包处理完成。
 
-当前解码器采用 [三个可选解析寄存点](docs/UDDC_PARSER_PIPELINE.md)，默认全开。
-接口变量、逐函数行为及去重/反压逻辑见 [channel_split 模块详解](docs/UDDC_CHANNEL_SPLIT.md)。
-pkg0 从首拍 32B 启动，后续快照连续送入并去重；96B 定向案例 T13 首拍输出，
-单扇区为 T11。全关时使用 T8～T10 的旁路配置，具体条件见流水说明。
+当前解码器统一使用流式快照调度。pkg0 从首拍 32B 启动，后续快照连续送入并去重。
+[三个可选解析寄存点](docs/UDDC_PARSER_PIPELINE.md) 默认全开，96B 和单扇区 DIC 定向用例
+分别在 T13 和 T11 输出首拍。三个寄存点全关时，分别在 T10 和 T8 输出首拍。
+端口、解析细节及反压见 [channel_split 模块详解](docs/UDDC_CHANNEL_SPLIT.md)。
 
 级间握手打拍统一使用 [de_rs_reg](docs/DE_RS_REG.md)：两项缓冲、最小一拍延迟，
 上游ready仅由本地占用决定。三个可选解析边界和颜色恢复的组合配置仍可旁路。

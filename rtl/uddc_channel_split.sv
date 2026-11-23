@@ -13,17 +13,13 @@ module uddc_channel_split
         parameter int unsigned UNIT_ID_W = 4,
         parameter bit OFFSET_REGISTERED = `UDDC_PARSE_OFFSET_REG,
         parameter bit INDEX_REGISTERED = `UDDC_PARSE_INDEX_REG,
-        parameter bit LAYOUT_REGISTERED = `UDDC_PARSE_LAYOUT_REG,
-        parameter bit MERGE_PREFIXES = 1'b0
+        parameter bit LAYOUT_REGISTERED = `UDDC_PARSE_LAYOUT_REG
     )
     (
         input logic clk,
         input logic rst_n,
         input logic s_valid,
         output logic s_ready,
-        output logic s_done,
-        output logic s_response_valid,
-        output logic s_streaming,
         input logic [UNIT_ID_W - 1:0] s_unit_id,
         input logic s_pkg_id,
         input logic [3:0] s_cbmd,
@@ -629,12 +625,10 @@ module uddc_channel_split
     logic layout_ready;
     logic output_ready;
     logic emit_result;
-    logic response_complete;
-    localparam bit STREAMING = MERGE_PREFIXES &&
-        (INDEX_REGISTERED || OFFSET_REGISTERED || LAYOUT_REGISTERED);
+    logic snapshot_consumed;
     localparam int unsigned PACKAGE_TAGS = 2 * (2**UNIT_ID_W);
     logic [PACKAGE_TAGS-1:0] result_sent;
-    logic [UNIT_ID_W:0] response_tag;
+    logic [UNIT_ID_W:0] snapshot_tag;
 
     // Function return orders match the named concatenations below.
     assign {
@@ -760,29 +754,20 @@ module uddc_channel_split
             layout_error
         })
     );
-    // Response and request handshakes can be on different cycles. done is
-    // meaningful on s_response_valid; streaming dispatch advances separately.
-    assign s_streaming = STREAMING;
-    assign response_tag = {layout_unit_id,layout_package_id};
-    assign response_complete = !parsed_error || layout_final_snapshot;
-    assign emit_result = response_complete && !result_sent[response_tag];
+    assign snapshot_tag = {layout_unit_id, layout_package_id};
+    assign emit_result = (!parsed_error || layout_final_snapshot) && !result_sent[snapshot_tag];
     assign layout_ready = !emit_result || output_ready;
-    assign s_response_valid = layout_valid && layout_ready;
-    assign s_done = response_complete;
-    // Streaming sources must send a final snapshot even after early success.
-    // Its consumption clears suppression before the slot can be reused.
-    if (STREAMING) begin : suppress_repeated_prefixes
-        for (genvar tag = 0; tag < PACKAGE_TAGS; tag++) begin : package_tag
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) result_sent[tag] <= 1'b0;
-                else if (s_response_valid && response_tag == (UNIT_ID_W+1)'(tag)) begin
-                    if (layout_final_snapshot) result_sent[tag] <= 1'b0;
-                    else if (emit_result) result_sent[tag] <= 1'b1;
-                end
+    assign snapshot_consumed = layout_valid && layout_ready;
+
+    // Consuming the final snapshot clears suppression, even after early success.
+    for (genvar tag = 0; tag < PACKAGE_TAGS; tag++) begin : package_tag
+        always_ff @(posedge clk or negedge rst_n) begin
+            if (!rst_n) result_sent[tag] <= 1'b0;
+            else if (snapshot_consumed && snapshot_tag == (UNIT_ID_W+1)'(tag)) begin
+                if (layout_final_snapshot) result_sent[tag] <= 1'b0;
+                else if (emit_result) result_sent[tag] <= 1'b1;
             end
         end
-    end else begin : independent_snapshots
-        assign result_sent = '0;
     end
 
     // Payload order (MSB to LSB) follows the named port concatenations.

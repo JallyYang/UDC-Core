@@ -28,9 +28,6 @@ module uddc_dec_core
     logic [1023:0] ctx_raw;
     logic req_valid;
     logic req_ready;
-    logic req_done;
-    logic req_response_valid;
-    logic req_streaming;
     logic [UNIT_ID_W - 1:0] req_unit_id;
     logic req_pkg_id;
     logic [3:0] req_cbmd;
@@ -72,9 +69,6 @@ module uddc_dec_core
         .ctx_raw(ctx_raw),
         .pkg_valid(req_valid),
         .pkg_ready(req_ready),
-        .pkg_done(req_done),
-        .pkg_response_valid(req_response_valid),
-        .pkg_streaming(req_streaming),
         .pkg_unit_id(req_unit_id),
         .pkg_pkg_id(req_pkg_id),
         .pkg_cbmd(req_cbmd),
@@ -106,9 +100,6 @@ module uddc_dec_core
         .rst_n(rst_n),
         .s_valid(req_valid),
         .s_ready(req_ready),
-        .s_done(req_done),
-        .s_response_valid(req_response_valid),
-        .s_streaming(req_streaming),
         .s_unit_id(req_unit_id),
         .s_pkg_id(req_pkg_id),
         .s_cbmd(req_cbmd),

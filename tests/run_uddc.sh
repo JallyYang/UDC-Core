@@ -46,29 +46,13 @@ decoder="$build_dir/obj$slots/Vuddc_dec_core"
 python3 -B tests/uddc_latency_vectors.py "$build_dir/latency"
 "$decoder" "$build_dir/latency/raw_prefetch.txt" --continuous \
     --stall-output=256 --expect-prefetch="$((2*slots))"
-# Registered mode sends longer prefixes while older ones are still in flight.
-if ((extra_stages == 3)); then
-    for name in boundary reverse_boundary mixed wide bad_header; do
-        "$decoder" "$build_dir/latency/$name.txt" --continuous --expect-first=13 --max-gaps=0
-    done
-    "$decoder" "$build_dir/latency/short.txt" --continuous --expect-first=11 --max-gaps=0
-    "$decoder" "$build_dir/latency/clear_then_boundary.txt" --continuous --expect-first=4 --max-gaps=6
-    echo "Build logs and vectors: $build_dir"
-    exit 0
-fi
-if ((extra_stages > 0)); then
-    for name in boundary reverse_boundary mixed short wide bad_header clear_then_boundary; do
-        "$decoder" "$build_dir/latency/$name.txt" --continuous
-    done
-    echo "Build logs and vectors: $build_dir"
-    exit 0
-fi
-# All three register boundaries bypassed: retain the earlier cycle targets.
-for name in boundary reverse_boundary mixed; do
-    "$decoder" "$build_dir/latency/$name.txt" --continuous --expect-first=9 --max-gaps=0
+# Every register configuration uses the same streaming dispatch schedule.
+for name in boundary reverse_boundary mixed wide bad_header; do
+    "$decoder" "$build_dir/latency/$name.txt" --continuous \
+        --expect-first="$((10+extra_stages))" --max-gaps=0
 done
-"$decoder" "$build_dir/latency/short.txt" --continuous --expect-first=8 --max-gaps=0
-"$decoder" "$build_dir/latency/wide.txt" --continuous --expect-first=10 --max-gaps=0
-"$decoder" "$build_dir/latency/bad_header.txt" --continuous --expect-first=10 --max-gaps=0
-"$decoder" "$build_dir/latency/clear_then_boundary.txt" --continuous --expect-first=4 --max-gaps=3
+"$decoder" "$build_dir/latency/short.txt" --continuous \
+    --expect-first="$((8+extra_stages))" --max-gaps=0
+"$decoder" "$build_dir/latency/clear_then_boundary.txt" --continuous \
+    --expect-first=4 --max-gaps="$((3+extra_stages))"
 echo "Build logs and vectors: $build_dir"

@@ -44,13 +44,10 @@ m_size_bytes            = 解析得到的某一个压缩包的字节数
 
 每份快照包含到目前为止的完整前缀，字段位置保持不变。新快照不能修改之前已经有效的字节。
 
-### 1.2 快照响应与解析结果
+### 1.2 解析结果
 
 | 变量 | 含义 |
 | --- | --- |
-| `s_response_valid` | 一份快照本拍处理结束，包括不足而不产生结果的快照 |
-| `s_done` | 当前快照解析成功，或final已到、可以结束并报告错误；只在响应有效时解释 |
-| `s_streaming` | 静态配置，通知调度器是否采用连续前缀调度 |
 | `m_valid / m_ready` | 解析结果的有效与接收握手 |
 | `m_unit_id / m_pkg_id` | 结果所属的unit和包号，错误结果也保留正确编号 |
 | `m_fmt` | 解析出的数据格式 |
@@ -60,7 +57,7 @@ m_size_bytes            = 解析得到的某一个压缩包的字节数
 | `m_size_bytes` | 当前压缩包的字节数，按字节向上取整 |
 | `m_error` | 当前包解析失败 |
 
-快照有响应，不一定有解析结果。非最终数据不足快照会响应done=0，但不产生新的m_valid。
+解析器直接消费数据不足的非最终快照。成功结果和最终错误通过结果接口交付。
 `m_deltas`仍是差分，不能直接作为恢复后的像素数据使用。
 
 ## 2. 参数、开关与内部变量
@@ -77,15 +74,8 @@ m_size_bytes            = 解析得到的某一个压缩包的字节数
 原`UDDC_PARSE_HEADER_REG`和`HEADER_REGISTERED`已分别改名为OFFSET版本，
 原包头后的寄存点移动到位宽前缀求和中间。
 
-`UNIT_ID_W`默认4，规定编号宽度。`MERGE_PREFIXES`独立实例默认0；当前
-[uddc_dic_dec](../rtl/uddc_dic_dec.sv)将它设为1。静态流式配置为：
-
-```systemverilog
-STREAMING = MERGE_PREFIXES &&
-    (INDEX_REGISTERED || OFFSET_REGISTERED || LAYOUT_REGISTERED);
-```
-
-因此核心中任意解析寄存点开启，就启用连续前缀去重模式；三个全关则使用响应驱动的提前切包方式。
+`UNIT_ID_W` 默认4，规定编号宽度。所有寄存组合均采用连续前缀调度，
+解析器按包去重。三个寄存点全关时，三个边界组合直通，固定结果缓冲仍保留。
 
 ### 2.2 各阶段的变量命名
 
@@ -430,28 +420,21 @@ delta_offset[14] = 28
 输出m_deltas[31:0]为0，[63:32]为第0个差分扩展到32bit，
 依次到[511:480]保存第14个差分。地址先由位宽前缀和求出，再提取实际数值。
 
-## 10. 响应、完成与去重
+## 10. 快照消费与结果去重
 
 ```systemverilog
-response_complete = !parsed_error || layout_final_snapshot;
-emit_result = response_complete && !result_sent[response_tag];
-s_response_valid = layout_valid && layout_ready;
-s_done = response_complete;
+snapshot_tag = {layout_unit_id, layout_package_id};
+emit_result = (!parsed_error || layout_final_snapshot) && !result_sent[snapshot_tag];
+layout_ready = !emit_result || output_ready;
+snapshot_consumed = layout_valid && layout_ready;
 ```
 
-| 当前快照 | s_done | 新解析结果 |
-| --- | ---: | --- |
-| 成功，之前未交付 | 1 | 正常结果 |
-| 非最终快照，数据不足或失败 | 0 | 无 |
-| 最终失败，之前未交付 | 1 | error=1、载荷清零的结果 |
-| 同一包已交付过结果 | 按当前解析是否完成决定 | 无，抑制重复 |
-
-s_done只在s_response_valid有效时有意义，不直接对应当前输入请求。
-本拍可能接收96B快照，同时响应较早的32B快照，不能将输入握手与当前s_done直接组合解释。
-
-```systemverilog
-response_tag = {layout_unit_id,layout_package_id};
-```
+| 当前快照 | 新解析结果 |
+| --- | --- |
+| 成功，之前未交付 | 正常结果 |
+| 非最终快照，数据不足或失败 | 无 |
+| 最终失败，之前未交付 | error=1、载荷清零的结果 |
+| 同一包已交付过结果 | 无，抑制重复 |
 
 默认UNIT_ID_W=4，共16种编号、每编号两个包，对应32个去重位。这些位不保存包数据。
 更新优先级为：
@@ -470,8 +453,8 @@ else if (emit_result)
 因此流式输入必须发送最终快照，即使早期已成功。相同unit/pkg的各快照必须保持顺序，
 并保证先前有效的字节不被后续快照改写。
 
-流水模式的调度器以最终快照进入本地两项请求队列推进pkg状态，不等待延后响应；全关配置才按有效响应
-中的done决定重试或提前切包。相关逻辑见[uddc_dec_split.sv](../rtl/uddc_dec_split.sv)。
+调度器在最终快照进入本地两项请求队列时推进包状态。相关逻辑见
+[uddc_dec_split.sv](../rtl/uddc_dec_split.sv)。
 
 上游调度器区分输入缓存和下游编号的生命周期：
 
@@ -524,10 +507,10 @@ layout_ready = !emit_result || output_ready;
 | 第0拍 | 包头与索引解析完成，写INDEX寄存器 |
 | 第1拍 | 距离1/2/4求和，写OFFSET寄存器 |
 | 第2拍 | 距离8/16/32、定位及检查，写LAYOUT寄存器 |
-| 第3拍 | 提取样本，消费响应；需要输出时写固定结果缓冲 |
+| 第3拍 | 提取样本并消费快照；需要输出时写固定结果缓冲 |
 | 第4拍 | 下游最早在该沿接收结果 |
 
-三个全关时，请求在第0拍直接写结果缓冲，下游最早第1拍接收。
+三个全关时，需要交付结果的请求在第0拍直接写结果缓冲，下游最早第1拍接收。
 有反压时各阶段可以停顿；不能把这些周期视为任意输入条件下的最大延迟承诺。
 
 ## 13. 首32B启动、连续快照重叠
@@ -540,7 +523,7 @@ layout_ready = !emit_result || output_ready;
 | T1 | 32B包头/索引；输入累计64B |
 | T2 | 32B前三层；64B包头/索引；输入累计96B；最终快照入队后调度转PKG1 |
 | T3 | 32B后三层/定位；64B前三层；96B包头/索引；pkg1请求入队后调度转CTX |
-| T4 | 32B不足，响应done=0；64B后三层/定位；96B前三层；pkg1包头/索引 |
+| T4 | 消费不足的32B快照；64B后三层/定位；96B前三层；pkg1包头/索引 |
 | T5 | 64B成功，输出pkg0解析结果并置去重位；96B后三层/定位；pkg1前三层 |
 | T6 | 96B最终快照重复，不再输出并清除去重位；pkg1后三层/定位 |
 | T7 | pkg1解析结果写入固定结果缓冲 |
@@ -563,7 +546,7 @@ pkg1从区域高端读取，仍要等完整区域到齐后调度。
 
 - 接口、参数、宏名、默认值或寄存边界改变。
 - 字段读取顺序、索引规则、位置计算、错误处理或去重规则改变。
-- ready/valid、响应、final清理、复位或slot复用约定改变。
+- ready/valid、快照消费、final清理、复位或slot复用约定改变。
 - 功能变化导致单快照或整机逐拍表、延迟及测试条件改变。
 
 修改时先核对变量含义，再更新行为、例子、逐拍表、测试入口和代码注释；

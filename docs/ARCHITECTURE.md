@@ -81,7 +81,6 @@ flowchart LR
     SPLIT -->|"Clear请求"| CLEAR[uddc_clear_recon]
     CLEAR --> OUTBUF
     SPLIT -->|"区域快照"| PARSE["uddc_channel_split\n4段解析、3可选寄存点"]
-    PARSE -->|"response_valid / done / streaming"| SPLIT
     PARSE --> PREFIX["uddc_delta_cal\n4级前缀累加"]
     PREFIX --> COLOR["uddc_correlation\n组合颜色恢复"]
     COLOR --> PIXEL["uddc_reconstruct_pixel\n像素重排寄存"]
@@ -149,9 +148,9 @@ retire 后再交 context；旧 retire 不清除新输入的占用位。默认两
 | 编码 CTX | 等待四拍收齐和 Clear 响应，再提交上下文 | Clear 命中或 limit=0：保持 CTX 并前进到下一个 unit；否则转 PKG0 |
 | 编码 PKG0 | 兼容接口发送原始低 512bit，核心不通过此接口编码 | 请求握手后转 PKG1 |
 | 编码 PKG1 | 兼容接口发送原始高 512bit | 请求握手后回 CTX，调度指针前进 |
-| 解码 CTX | 等同编号旧 unit 退休后提交上下文；DIC 可用第一拍旁路，原始模式必须收齐 | 原始：保持 CTX 并前进；流式DIC首快照已final：转PKG1；其他DIC：转PKG0；Clear：转CLEAR |
-| 解码 PKG0 | 随有效字节增加连续送快照 | 流水模式：最终快照进入本地请求队列后转 PKG1；全关：有效响应 done=1 后转 PKG1 |
-| 解码 PKG1 | 完整区域反向布局的 pkg1 | 流水模式：最终请求入队后回 CTX；全关：有效响应 done=1 后回 CTX |
+| 解码 CTX | 等同编号旧 unit 退休后提交上下文；DIC 可用第一拍旁路，原始模式必须收齐 | 原始：保持 CTX 并前进；DIC首快照为最终快照并已入队：转PKG1；其他DIC：转PKG0；Clear：转CLEAR |
+| 解码 PKG0 | 随有效字节增加连续送快照 | 最终快照进入本地请求队列后转 PKG1 |
+| 解码 PKG1 | 完整区域反向布局的 pkg1 | 最终请求入队后回 CTX |
 | 解码 CLEAR | 发送模板索引 | 请求握手后回 CTX，调度指针前进 |
 
 兼容的独立 64B 编码链仍有 `pending_decor` 和 `waiting`，分别跟踪待发变换候选和待配对候选；
@@ -194,9 +193,9 @@ retire 后再交 context；旧 retire 不清除新输入的占用位。默认两
 [UDDC 解析流水](UDDC_PARSER_PIPELINE.md)。单份可完成快照从请求握手到包结果
 被输出缓存接受，无停顿时为 `6 + 开启寄存点数` 周期，默认 9 周期。
 
-首个 32B 即启动 pkg0，后续快照可以每拍进入，不等待前一响应；每份独立解析。
+首个 32B 即启动 pkg0，后续快照可以每拍进入，每份独立解析。
 按 `{unit_id,pkg_id}` 去重，最终快照必须发送以清理状态。pkg1 从区域高端开始，
-等区域收齐后调度。全部寄存点关闭时恢复即时响应、提前切包的旁路配置。
+等区域收齐后调度。所有解析寄存组合使用同一套流式调度规则。
 
 `uddc_correlation` 独立实例默认 `REGISTER_OUTPUT=1`，当前核心显式设为 0。
 加锚点和颜色/像素排列之间无额外寄存器。通道运算按位宽取模，溢出回绕不报错。
@@ -241,9 +240,7 @@ split 的旧 64B `pkg_*` 接口在核心中 ready 恒为 1，其数据不进入�
 | 生产者 → 消费者 | 信号/载荷 | 事务含义 |
 | --- | --- | --- |
 | split → package_out | `ctx_*`：unit_id、cbmd[3:0]、raw[1023:0] | 建立顺序；raw 仅原始模式有效 |
-| split → dic_dec | 顶层名 `req_*`：unit_id、pkg_id、cbmd[3:0]、region[767:0]、available_bytes[6:0]、final | 可重试的区域快照；字节数不是当前包大小 |
-| dic_dec → split | `req_response_valid`、`req_done` | 快照响应及其完成状态；在响应有效时解释 done |
-| dic_dec → split | `req_streaming`，模块端口名 `s_streaming/pkg_streaming` | 静态配置，选择连续前缀调度或响应驱动调度 |
+| split → dic_dec | 顶层名 `req_*`：unit_id、pkg_id、cbmd[3:0]、region[767:0]、available_bytes[6:0]、final | 流式区域快照；字节数表示区域内已有效的字节数 |
 | channel_split → delta_cal | `a_*`：unit_id、pkg_id、fmt[3:0]、decor、anchors[3:0][31:0]、deltas[511:0]、size_bytes[6:0]、error | 完整解析结果或最终错误结果 |
 | delta_cal → correlation | `b_*`：编号/格式/decor、planes[511:0]、size_bytes[6:0]、error | 加锚点后的通道平面 |
 | correlation → reconstruct_pixel | `c_*`，字段同 `b_*` | 颜色恢复后的平面；当前是组合连接 |
@@ -252,13 +249,11 @@ split 的旧 64B `pkg_*` 接口在核心中 ready 恒为 1，其数据不进入�
 | clear_recon → package_out | `clear_rsp_*`：unit_id、raw[1023:0] | 16B 模板重复八次的结果 |
 | package_out → split | `retire_valid, retire_unit_id`，无 ready | 第四拍原始输出握手，仅释放下游编号；不影响已复用的输入缓存 |
 
-请求握手只表示快照被接收；响应可以在若干拍后出现，数据不足也会响应 done=0。
-成功或最终失败的响应 done=1，不代表差分恢复或最终输出结束。
-流水模式不以响应推进请求状态，而以各包最终快照进入本地请求队列为结束；全关配置才使用
-响应 done 决定重试或提前切包。第一份成功结果交付后，重复前缀无下游输出。
+各包以最终快照进入本地请求队列为调度结束。解析器在接受快照后独立处理，
+按包交付首份成功结果，或在最终快照失败且此前未成功时交付错误。
 
 当前输入转发使本拍到达的数据直接进入下一份请求寄存器，无需等缓存写完再读。
-默认配置没有整包组合解析 done 反馈到请求选择的长路径；全关配置仍有该组合路径。
+请求入队和推进均由本地队列占用及快照状态决定。
 
 ## 6. 性能目标与当前结果
 
@@ -286,7 +281,7 @@ split 的旧 64B `pkg_*` 接口在核心中 ready 恒为 1，其数据不进入�
 | 原始 CBMD0 | T5 / T8 | T5 / T8 |
 | Clear | T4 / T7 | T4 / T7 |
 | 单扇区 DIC | T11 / T14 | T8 / T11 |
-| 96B，pkg0=64B/pkg1=20B | T13 / T16 | T9 / T12 |
+| 96B，pkg0=64B/pkg1=20B | T13 / T16 | T10 / T13 |
 | 96B，pkg0>64B 或最终坏头 | T13 / T16 | T10 / T13 |
 
 编码启用 DIC 时，包括 Clear 命中和原始回退，首拍均为 T9；limit=0 为 T7。
@@ -321,7 +316,7 @@ Clear 开头随后接 64B/20B DIC 的测试默认全开有六拍、全关有三�
 尚未完成流水线。当前没有统一预填充策略，不能声称“只要输入连续就始终输出连续”。
 若验收条件是首拍输出后任意模式切换都不得出现空拍，则当前实现尚未完成这一目标。
 
-需要真实 TSMC7 库进一步检查的路径包括：各段动态字段提取 mux、索引/位置计算、全关配置的解析 done 反馈、
+需要真实 TSMC7 库进一步检查的路径包括：各段动态字段提取 mux、索引/位置计算、
 各级前缀加法、加锚点到颜色恢复/像素重排、最后一个包到输出的转发校验，以及保留的组合旁路/fork/输出校验中的ready路径。
 注册传输边界的ready链由两项缓冲切断；关闭的可选边界仍组合传递ready。
 现有 [加法树比较](../synthesis/adder_tree_compare/README.md) 仅为 Nangate45 的固定格式
@@ -398,8 +393,8 @@ Clear 开头随后接 64B/20B DIC 的测试默认全开有六拍、全关有三�
 | 两个包的格式不同 | 输出缓存格式比较 | unit 错误 |
 | 两个包尺寸不满足 CBMD 对应关系 | `valid_sizes()`，见第 1 节表格 | unit 错误 |
 
-解析完成条件是 `!parsed.error || final_snapshot`，只在响应有效时解释。
-流水模式还根据每 tag 的 result_sent 抑制重复结果；最终快照清理该位。
+解析成功或快照为最终快照时，解析器根据每 tag 的 `result_sent` 决定是否交付结果。
+最终快照消费后清理该位。
 不完整前缀和已经能发现的坏头，在 final 到来前都不会单独对外报错。
 输出模块等待两个包都完成后才决定整个 unit 的错误，避免先输出半个正常 unit 再发现后半错误。
 
@@ -450,8 +445,8 @@ python3 tests/check_rtl_style.py
 | UDC 编码比对 | 4 slot，512 个混合 unit，与 b732757 比较 | 数据、模式、顺序、反压、tag/slot 重用 |
 | UDC 连续输入 | 同一4 slot 模型，18组×128 unit | T9/T7 首拍，每组512拍输入无停顿，T511 接收最后一拍 |
 | UDDC 核心全开/全关 | 4 slot，每种配置2606 unit | 上述延迟、连续 DIC、错误输出、顺序与稳定性；输出停顿256拍时预取8个完整原始unit |
-| UDDC 解析器八组合 | 每种3673快照，参考66e10f3解析器 | 响应、载荷、去重、final清理、tag重用、独立反压 |
-| slot/请求调度 | 独立模块，流水模式不提供响应；12组生命周期场景 | 首拍启动、连续前缀、最终请求切包、反压稳定性、三代输入复用、live编号阻塞及旧retire隔离 |
+| UDDC 解析器八组合 | 每种3673快照，参考66e10f3解析器 | 载荷、错误、去重、final清理、tag重用、独立反压 |
+| slot/请求调度 | 独立模块，6组生命周期场景 | 首拍启动、连续前缀、最终请求切包、反压稳定性、三代输入复用、live编号阻塞及旧retire隔离 |
 | 中途复位 | 编码12种、解码9种场景 | 丢弃在途数据，复位后新 unit 数据/帧正确，无多余输出 |
 
 旧基线曾单独检查过包头0/15以及77B/14B包组合。当前尺寸校验代码仍无单包68B上限，
