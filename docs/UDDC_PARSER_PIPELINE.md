@@ -139,7 +139,8 @@ bash tests/run_uddc_parser.sh
 全 RTL 禁止使用 packed/unpacked/匿名结构体，规则写入根目录
 [AGENTS.md](../AGENTS.md)，由 `tests/check_rtl_style.py` 检查。
 包头、索引、偏移和布局均使用独立命名的信号/数组；弹性寄存器接口仅用显式位宽
-拼接传递这些字段。函数的多字段返回顺序由赋值拼接及相邻注释标明。
+拼接传递这些字段。通道参数由格式常量表提供，索引译码、前缀和及输出平面接线由
+`generate` 展开。
 UDC候选及UDDC差分各级也使用独立命名字段连接 `de_rs_reg`；公共模块内部
 用通用载荷总线保存两项数据，不使用结构体。
 

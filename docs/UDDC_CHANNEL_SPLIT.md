@@ -6,8 +6,8 @@
 [UDDC 解析流水说明](UDDC_PARSER_PIPELINE.md)。
 
 本模块将一份压缩数据快照解析成格式、锚点、展开后的差分和包尺寸。
-预测差分累加由后级 `uddc_delta_cal` 执行。本模块没有解析状态机，不使用结构体；
-它包含四段组合逻辑、三个独立可选寄存点，以及一个固定的两项结果缓冲。
+预测差分累加由后级 `uddc_delta_cal` 执行。本模块的四段数据通路使用显式组合赋值和
+`generate`，由三个独立可选寄存边界和一个固定的两项结果缓冲连接。
 
 ## 1. 接口变量
 
@@ -97,7 +97,7 @@ m_size_bytes            = 解析得到的某一个压缩包的字节数
 | --- | --- |
 | `*_region_bits` | CBMD对应的完整区域长度，单位bit |
 | `*_available_bits` | 当前允许读取的有效bit范围 |
-| `header_size_bits` / `*_index_end` | 从包所在边缘算起，分别经过包头和索引后的累计位数 |
+| `header_size_bits` / `index_next_end` / `index_end` / `offset_index_end` | 从包所在边缘算起，分别经过包头和索引后的累计位数 |
 | `*_format_id` | 包内数据格式 |
 | `header_strategy[c]` | 通道c的策略，0为global，1为pair |
 | `index_widths[c][k]` | 通道c的第k个差分实际使用的编码位宽 |
@@ -116,25 +116,15 @@ logic [3:0][63:0][9:0] offset_prefix_partial;
 第一项表示4个通道、每通道最多63个差分，每个宽度用6bit保存，以表示0～32。
 第二项为每个通道准备64个求和位置，每个10bit；前63个输入是差分位宽，最后一个补零。
 
-`HEADER_BITS`、`INDEX_BITS`、`OFFSET_BITS`、`LAYOUT_BITS`等只计算内部拼接位宽，
-不是包尺寸或slot数量。字段分别命名，跨函数返回值和弹性寄存器接口时才用显式拼接连接。
+`INDEX_BITS`、`OFFSET_BITS` 和 `LAYOUT_BITS` 定义弹性寄存边界的内部载荷位宽。各字段
+分别命名，进入或离开弹性缓冲时按端口顺序拼接。
 
-## 3. 格式辅助函数
+## 3. 格式表与通道参数
 
-| 函数 | 功能 |
-| --- | --- |
-| `channels(f)` | 格式f有几个通道 |
-| `width_of(f,c)` | 通道c的原始样本位宽 |
-| `samples(f,c)` | 一个64B包中该通道有多少样本 |
-| `can_decor(f)` | 该格式是否支持颜色变换 |
-| `plane_base(f,c)` | 通道c在输出差分平面中的起始位置 |
-| `index_bits(w)` | 一个差分宽度索引占多少bit |
-| `decode_width(ix,w)` | 将索引转换成实际差分编码位宽 |
-| `mask_w(w)` | 生成低w位全1的32bit掩码，w=32时返回全1 |
-| `set_sample(v,pos,w,x)` | 将x低w位写入512bit平面中指定位置 |
-| `occupied_bytes(cbmd)` | 将CBMD转换成完整压缩区域占用字节数 |
-
-当前格式对应关系：
+`FORMAT_WIDTHS` 和 `FORMAT_SAMPLE_COUNTS` 分别保存各格式的通道位宽和样本数。
+两张显式位宽的常量表按格式号和通道号索引，空通道的条目为 0。
+包头的 `header_channels` 用组合 `case` 解出通道数，格式 0 和 15 对应无有效通道。
+索引解码和差分提取按各通道支持的最大差分数展开，四个通道的上限依次为 63、31、15、15。
 
 | 格式 | 通道位宽 | 每通道样本数 |
 | --- | --- | --- |
@@ -155,10 +145,10 @@ logic [3:0][63:0][9:0] offset_prefix_partial;
 
 颜色变换只允许格式4、5、9、10、11；其他格式的decor位即使为1也会被屏蔽，不单独报错。
 
-通道平面起点为：
+各输出通道的平面起点在展开 `pack_format` 时由常量表确定。
 
 ```text
-plane_base(c) = Σ 前面各通道的 位宽 × 样本数
+PLANE_BASES[c] = Σ 前面各通道的 位宽 × 样本数
 ```
 
 例如格式10四个通道依次占据m_deltas的[127:0]、[255:128]、[383:256]和[511:384]。
@@ -166,9 +156,9 @@ plane_base(c) = Σ 前面各通道的 位宽 × 样本数
 
 ## 4. 位流读取与字段定位
 
-### 4.1 package_edge()
+### 4.1 边缘切片
 
-`region` 是压缩区域，`region_bits` 是 CBMD 决定的完整区域长度，`reverse` 表示 pkg1。
+`header_edge` 和 `layout_edge` 分别在包头段和提取段选择边缘窗口。
 pkg0 固定取低端 192bit。pkg1 从 32B、64B、96B 区域的高端选择一段固定的 192bit 切片。
 
 包头最多 11bit。包头加索引最多 107bit，例如四通道 8bit 格式使用 pair 策略时占
@@ -178,7 +168,7 @@ pkg0 固定取低端 192bit。pkg1 从 32B、64B、96B 区域的高端选择一�
 pkg0 从窗口低端依次定位字段，pkg1 从窗口高端依次定位字段。两种方向下，
 通道索引字段中的索引 0、差分字段中的差分 0 都位于各自字段的低位。
 
-### 4.2 read_delta()
+### 4.2 相邻字选择
 
 `position` 是差分在完整区域中的最低 bit 位置。高 5 位选择相邻的两个 32bit 字，
 低 5 位在这 64bit 内对齐并取低 32bit。末尾字的高邻字补零。
@@ -186,13 +176,13 @@ pkg0 从窗口低端依次定位字段，pkg1 从窗口高端依次定位字段�
 
 ## 5. 第一段：包头与索引
 
-### 5.1 parse_header()
+### 5.1 包头组合译码
 
 先确定完整区域及当前可用边界：
 
 ```text
-region_bits    = occupied_bytes(s_cbmd) × 8
-available_bits = min(s_available_bytes × 8, region_bits)
+header_region_bits    = 按 CBMD 译码得到 256、512 或 768
+header_available_bits = min(s_available_bytes × 8, header_region_bits)
 ```
 
 合法DIC模式：CBMD1为32B，CBMD2～4为64B，CBMD5为96B。
@@ -213,13 +203,13 @@ pkg1 必须等完整区域到齐。96B 区域只收到 32B 时，低 32B 的末�
 头部总长为`7+通道数`bit。格式0和15使解析失败。
 `header_size_bits` 保存包头位数，也是索引相对包边缘的起点。所有 `header_*` 仍是组合结果。
 
-### 5.2 parse_indexes()
+### 5.2 各通道索引译码
 
 对每个通道确定原样本位宽、样本数、索引位宽和索引数量。
 
 ```systemverilog
-index_bits(w) = w == 32 ? 5 : (w >= 16 ? 4 : 3);
-index_count = strategy ? sample_count / 2 : 1;
+index_width = sample_width == 32 ? 5 : (sample_width >= 16 ? 4 : 3);
+index_count = header_strategy[channel] ? sample_count / 2 : 1;
 ```
 
 | 策略 | 含义 |
@@ -250,7 +240,8 @@ index_count = strategy ? sample_count / 2 : 1;
 
 各通道先独立计算索引区长度，再对长度求和得到各通道的起点。
 每个通道直接从 107bit 窗口取自己的索引字段，字段读取之间没有游标传递。
-若 pkg0 的索引结束位置超过当前有效边界，快照标为解析失败。
+若 pkg0 的索引结束位置超过当前有效边界，或任一有效差分的索引非法，
+`index_next_error` 标记快照解析失败。
 
 每个差分的实际位宽写入`index_next_widths[channel][sample_index]`。
 `sample_index=0`对应锚点之后的第一个差分，最多63个，未使用位置保持0。
@@ -260,7 +251,7 @@ INDEX寄存点保存原始快照、编号、final、格式/decor、有效边界�
 
 ## 6. 第二段：位宽前缀求和前三层
 
-`calculate_partial_offsets()`计算差分编码位置所需的前缀和。
+`prefix_channel` 和 `prefix_sample` 按通道和差分位置展开前缀加法网络。
 
 例如某通道的差分位宽为：
 
@@ -289,7 +280,7 @@ prefix[level+1][k] = prefix[level][k] + prefix[level][k-distance];
 
 ## 7. 第三段：后三层、定位及检查
 
-`calculate_layout()`先完成距离8、16、32的后三层。加上前一段，总计六层：
+LAYOUT 前的组合段从 `offset_prefix_partial` 补完距离 8、16、32 的后三层。
 
 ```text
 距离1/2/4 → OFFSET寄存点 → 距离8/16/32
@@ -317,39 +308,31 @@ prefix[level+1][k] = prefix[level][k] + prefix[level][k-distance];
 
 锚点区从索引末尾开始，每个锚点的起点由此前各通道的锚点位宽之和确定。
 差分区从锚点末尾开始，每个通道的起点由此前各通道的差分总位宽之和确定。
-函数内部 `prefix[3]` 表示完成后半三层的结果，已经包含前半三层。
+`layout_prefix` 保存六层累加后的各通道前缀和。
 
-`anchor_start` 是 192bit 窗口内的低位地址，`delta_start` 是完整区域内的低位地址。
+`layout_next_anchor_start` 是 192bit 窗口内的低位地址，
+`layout_next_delta_start` 是完整区域内的低位地址。
 pkg1 用从高端开始的累计长度换算低位地址。以头、索引、锚点和差分的总长度
-`used_bits` 一次检查可用范围，并用 `(used_bits + 7) / 8` 得到包长。
+`layout_used_bits` 一次检查可用范围，并用 `(layout_used_bits + 7) / 8` 得到包长。
 长度为 0 的差分字段合法。这些结果经过 LAYOUT 寄存点。
 
 ## 8. 第四段：提取锚点和差分
 
-`extract_samples()` 在 192bit 边缘窗口内取锚点并按通道样本位宽截取。
-差分通过 `read_delta()` 从相邻 32bit 字中提取：
+`extract_channel` 在 192bit 边缘窗口内取各通道的锚点，并按通道样本位宽截取。
+各差分读取通道起点加上自身偏移处的数据。
 
 ```systemverilog
-position = delta_start[channel] + delta_offset[channel][sample_index];
-value = read_delta(region, position) & mask_w(delta_width);
+position = layout_delta_start[channel] + layout_delta_offset[channel][sample];
+word_pair = layout_word_pairs[position[9:5]];
+aligned = 32'(word_pair >> position[4:0]);
 ```
 
-位宽为0时，差分直接取0；否则进行符号扩展：
+编码位宽为 0 时差分取 0。其余差分左移丢弃编码宽度以上的位，再算术右移完成符号扩展。
+例如 3bit 的 111 表示 -1，扩展得到 32'hffffffff，写入 8bit 通道后为 8'hff。
 
-```systemverilog
-value = $unsigned($signed(value << (32-delta_width)) >>> (32-delta_width));
-```
-
-例如3bit的111表示-1，扩展得到32'hffffffff，写入8bit通道后为8'hff。
-set_sample()只保存低width位，保持模2**width的补码语义。
-
-差分写入位置为：
-
-```systemverilog
-plane_start + (sample_index + 1) * width
-```
-
-这里的加1保留每通道的样本位置0为0，后续位置依次保存差分0、1……。
+`pack_format` 在展开时为各格式生成固定的输出平面切片，再按 `layout_format_id`
+选择当前格式的 512bit 结果。每个平面的样本位置 0 保留为 0，后续位置依次保存各差分，
+每个差分取与通道样本位宽相同的低位。
 锚点通过m_anchors单独输出。后级按格式规定的预测关系累加，再加锚点。
 
 如果解析错误，parsed格式、decor、锚点、差分和尺寸全部为0，错误位保留为1。
