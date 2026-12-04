@@ -1,7 +1,7 @@
 module uddc_dec_split
     #(
-        parameter int unsigned UNIT_ID_W = 4,
-        parameter int unsigned UNIT_SLOTS = 8
+        parameter logic [31:0] UNIT_ID_W = 4,
+        parameter logic [31:0] UNIT_SLOTS = 8
     )
     (
         input logic clk,
@@ -34,25 +34,6 @@ module uddc_dec_split
         input logic [UNIT_ID_W - 1:0] retire_unit_id
     );
 
-    function automatic int occupied_bytes(input logic [3:0] cbmd);
-        case (cbmd)
-            1: begin
-                return 32;
-            end
-            2, 3, 4: begin
-                return 64;
-            end
-            5: begin
-                return 96;
-            end
-            0: begin
-                return 128;
-            end
-            default: begin
-                return 0;
-            end
-        endcase
-    endfunction
     logic [UNIT_SLOTS-1:0] input_allocated;
     logic [UNIT_SLOTS-1:0] unit_live;
     logic [UNIT_SLOTS-1:0] complete;
@@ -60,9 +41,11 @@ module uddc_dec_split
     logic [1023:0] data_mem [0:UNIT_SLOTS-1];
     logic [3:0] cbmd_mem [0:UNIT_SLOTS-1];
     logic [7:0] received_bytes [0:UNIT_SLOTS-1];
-    integer wr_slot;
-    integer dispatch_slot;
-    localparam int STREAM_BYTES = 32;
+    localparam logic [31:0] SLOT_W = UNIT_SLOTS > 1 ? $clog2(UNIT_SLOTS) : 1;
+    localparam logic [SLOT_W-1:0] LAST_SLOT = SLOT_W'(UNIT_SLOTS - 1);
+    logic [SLOT_W-1:0] wr_slot;
+    logic [SLOT_W-1:0] dispatch_slot;
+    localparam logic [31:0] STREAM_BYTES = 32;
     logic [1:0] beat;
     logic collecting;
     localparam logic [1:0] DISPATCH_CTX = 0;
@@ -87,9 +70,6 @@ module uddc_dec_split
     logic snapshot_complete;
     logic [3:0] snapshot_cbmd;
 
-    function automatic int advance(input int slot);
-        return slot == int'(UNIT_SLOTS)-1 ? 0 : slot+1;
-    endfunction
 
     // FSM part 1: current-state register.
     always_ff @(posedge clk or negedge rst_n) begin
@@ -177,7 +157,7 @@ module uddc_dec_split
     always_comb begin
         snapshot_bytes = received_bytes[dispatch_slot];
         if (input_accepted && wr_slot == dispatch_slot) begin
-            snapshot_bytes = s_has_data ? 8'((int'(beat)+1)*32) : 0;
+            snapshot_bytes = s_has_data ? ({1'b0,beat,5'b0} + 8'd32) : 0;
         end
     end
 
@@ -204,7 +184,7 @@ module uddc_dec_split
                 snapshot_data = s_has_data ? {768'b0, s_data} : '0;
             end else begin
                 if (s_has_data) begin
-                    snapshot_data[int'(beat)*256 +: 256] = s_data;
+                    snapshot_data[{beat,8'b0} +: 256] = s_data;
                 end
             end
         end
@@ -241,7 +221,7 @@ module uddc_dec_split
             if (!rst_n) unit_live[slot_index] <= 1'b0;
             else if (context_accepted && dispatch_slot == slot_index)
                 unit_live[slot_index] <= 1'b1;
-            else if (retire_valid && int'(retire_unit_id) == slot_index)
+            else if (retire_valid && retire_unit_id == slot_index)
                 unit_live[slot_index] <= 1'b0;
         end
     end
@@ -289,7 +269,7 @@ module uddc_dec_split
                     data_mem[wr_slot] <= s_has_data ? {768'b0,s_data} : '0;
                 end else begin
                     if (s_has_data) begin
-                        data_mem[wr_slot][int'(beat)*256 +: 256] <= s_data;
+                        data_mem[wr_slot][{beat,8'b0} +: 256] <= s_data;
                     end
                 end
             end
@@ -299,7 +279,7 @@ module uddc_dec_split
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) dispatch_slot <= 0;
         else if (unit_dispatch_finished)
-            dispatch_slot <= advance(dispatch_slot);
+            dispatch_slot <= dispatch_slot == LAST_SLOT ? '0 : dispatch_slot + 1'b1;
     end
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -313,7 +293,7 @@ module uddc_dec_split
             received_bytes <= '{default:'0};
         end else begin
             if (input_accepted) begin
-                received_bytes[wr_slot] <= s_has_data ? 8'((int'(beat)+1)*32) : 0;
+                received_bytes[wr_slot] <= s_has_data ? ({1'b0,beat,5'b0} + 8'd32) : 0;
             end
         end
     end
@@ -338,7 +318,7 @@ module uddc_dec_split
         end else begin
             if (input_accepted) begin
                 if (s_last) begin
-                    wr_slot <= advance(wr_slot);
+                    wr_slot <= wr_slot == LAST_SLOT ? '0 : wr_slot + 1'b1;
                 end
             end
         end

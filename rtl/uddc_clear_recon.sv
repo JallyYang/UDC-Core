@@ -1,6 +1,6 @@
 module uddc_clear_recon
     #(
-        parameter int unsigned UNIT_ID_W = 4
+        parameter logic [31:0] UNIT_ID_W = 4
     )
     (
         input logic clk,
@@ -15,7 +15,7 @@ module uddc_clear_recon
         output logic [UNIT_ID_W - 1:0] m_unit_id,
         output logic [1023:0] m_raw
     );
-    localparam int OUTPUT_WIDTH = UNIT_ID_W+1024;
+    localparam logic [31:0] OUTPUT_WIDTH = UNIT_ID_W+1024;
 
     // Payload order (MSB to LSB) follows the named port concatenations.
     de_rs_reg #(.NORST(1), .PLD_W(OUTPUT_WIDTH)) u_output_slice (

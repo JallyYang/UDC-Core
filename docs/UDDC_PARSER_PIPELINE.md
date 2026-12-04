@@ -2,7 +2,7 @@
 
 当前核心将 `uddc_channel_split` 分成四段组合逻辑，中间有三个独立可选的弹性
 寄存点，固定解析结果级保留；所有开启的边界和结果级均使用两项 `de_rs_reg` 缓冲。默认三个寄存点全部开启。
-变量定义、逐函数解析和字段例子见 [channel_split 模块详解](UDDC_CHANNEL_SPLIT.md)。
+变量定义、各级组合逻辑和字段例子见 [channel_split 模块详解](UDDC_CHANNEL_SPLIT.md)。
 
 ## 变量和开关
 

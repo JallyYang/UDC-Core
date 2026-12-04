@@ -41,6 +41,10 @@ for path in sorted(p for p in (root/'rtl').rglob('*')
     # Scan before preprocessing so disabled branches and unused macros cannot
     # hide a forbidden declaration. Comments, strings and escaped names skip.
     for token in re.finditer(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\\[^\s]+|[A-Za-z_$][A-Za-z0-9_$]*', source):
+        if (path.name.startswith('uddc_') or path.stem == 'de_rs_reg') and token.group() in {
+                'function', 'int', 'integer', 'byte', 'shortint', 'longint', 'reg', 'bit', 'wire'}:
+            line = source.count('\n', 0, token.start()) + 1
+            failures.append(f'{path.relative_to(root)}:{line}: forbidden RTL keyword {token.group()}')
         if token.group() == 'struct':
             line = source.count('\n', 0, token.start()) + 1
             failures.append(f'{path.relative_to(root)}:{line}: RTL structures are forbidden; use named signals and arrays')

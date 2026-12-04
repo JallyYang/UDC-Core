@@ -1,6 +1,6 @@
 module uddc_dic_dec
     #(
-        parameter int unsigned UNIT_ID_W = 4
+        parameter logic [31:0] UNIT_ID_W = 4
     )
     (
         input logic clk,

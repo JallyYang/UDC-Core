@@ -1,7 +1,7 @@
 module uddc_dec_core
     #(
-        parameter int unsigned UNIT_ID_W = 4,
-        parameter int unsigned UNIT_SLOTS = 8
+        parameter logic [31:0] UNIT_ID_W = 4,
+        parameter logic [31:0] UNIT_SLOTS = 8
     )
     (
         input logic clk,

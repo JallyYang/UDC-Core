@@ -121,7 +121,9 @@ logic [3:0][63:0][9:0] offset_prefix_partial;
 
 ## 3. 格式表与通道参数
 
-`FORMAT_WIDTHS` 和 `FORMAT_SAMPLE_COUNTS` 分别保存各格式的通道位宽和样本数。
+解析器和后端从 `rtl/uddc_format_pkg.sv` 读取相同的通道位宽和样本数。
+
+`uddc_format_pkg::SAMPLE_WIDTH` 和 `uddc_format_pkg::SAMPLES` 分别保存各格式的通道位宽和样本数。
 两张显式位宽的常量表按格式号和通道号索引，空通道的条目为 0。
 包头的 `header_channels` 用组合 `case` 解出通道数，格式 0 和 15 对应无有效通道。
 索引解码和差分提取按各通道支持的最大差分数展开，四个通道的上限依次为 63、31、15、15。

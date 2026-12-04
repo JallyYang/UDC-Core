@@ -1,23 +1,23 @@
 module de_rs_reg #(
-    parameter NORST = 1,
-    parameter PLD_W = 256
+    parameter logic [31:0] NORST = 32'd1,
+    parameter logic [31:0] PLD_W = 32'd256
 ) (
-    input aclk_i,
-    input aresetn_i,
-    input valid_i,
-    input ready_i,
-    input [PLD_W-1:0] payload_i,
-    output ready_o,
-    output valid_o,
-    output [PLD_W-1:0] payload_o
+    input logic aclk_i,
+    input logic aresetn_i,
+    input logic valid_i,
+    input logic ready_i,
+    input logic [PLD_W-1:0] payload_i,
+    output logic ready_o,
+    output logic valid_o,
+    output logic [PLD_W-1:0] payload_o
 );
-    wire pipe_wr;
-    wire pipe_rd;
-    reg [1:0] fifo_valid_cnt;
-    reg oetf_pipe_rd;
-    reg oetf_pipe_wr;
-    reg [1:0] oetf_pipe_avl;
-    reg [PLD_W-1:0] oetf_pipe_data [1:0];
+    logic pipe_wr;
+    logic pipe_rd;
+    logic [1:0] fifo_valid_cnt;
+    logic oetf_pipe_rd;
+    logic oetf_pipe_wr;
+    logic [1:0] oetf_pipe_avl;
+    logic [PLD_W-1:0] oetf_pipe_data [1:0];
 
     assign ready_o = ~(fifo_valid_cnt >= 2'h2);
     assign pipe_wr = ready_o & valid_i;

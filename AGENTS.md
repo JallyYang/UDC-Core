@@ -18,7 +18,7 @@ future edits. Read [rtl/STYLE.md](rtl/STYLE.md) before changing RTL.
   sequential logic, not in combinational ready/valid or datapath logic.
 - Do not add file-header comments, default_nettype directives, or
   translate_off/translate_on blocks to RTL.
-- Use `rtl/de_rs_reg.v` for registered valid/ready transport boundaries. It has
+- Use `rtl/de_rs_reg.sv` for registered valid/ready transport boundaries. It has
   two entries and breaks the combinational ready chain. Keep arithmetic partial
   state, slot caches and unit-order FIFOs separate. Preserve combinational bypass
   options and update enqueue/response control when changing buffering capacity.

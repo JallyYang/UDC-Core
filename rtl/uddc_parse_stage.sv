@@ -1,6 +1,6 @@
 module uddc_parse_stage #(
-    parameter bit REGISTERED = 1'b1,
-    parameter int unsigned DATA_WIDTH = 1
+    parameter logic REGISTERED = 1'b1,
+    parameter logic [31:0] DATA_WIDTH = 1
 ) (
     input logic clk,
     input logic rst_n,

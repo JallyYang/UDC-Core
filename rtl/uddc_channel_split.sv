@@ -11,9 +11,9 @@
 module uddc_channel_split
     #(
         parameter logic [31:0] UNIT_ID_W = 4,
-        parameter bit OFFSET_REGISTERED = `UDDC_PARSE_OFFSET_REG,
-        parameter bit INDEX_REGISTERED = `UDDC_PARSE_INDEX_REG,
-        parameter bit LAYOUT_REGISTERED = `UDDC_PARSE_LAYOUT_REG
+        parameter logic OFFSET_REGISTERED = `UDDC_PARSE_OFFSET_REG,
+        parameter logic INDEX_REGISTERED = `UDDC_PARSE_INDEX_REG,
+        parameter logic LAYOUT_REGISTERED = `UDDC_PARSE_LAYOUT_REG
     )
     (
         input logic clk,
@@ -37,45 +37,6 @@ module uddc_channel_split
         output logic [6:0] m_size_bytes,
         output logic m_error
     );
-
-    // Format tables are ordered from format 15 to 0 and channel 3 to 0.
-    // A zero count and width mark an unused channel.
-    localparam logic [15:0][3:0][5:0] FORMAT_WIDTHS = {
-        {6'd0, 6'd0, 6'd0, 6'd0}, // format 15
-        {6'd0, 6'd32, 6'd32, 6'd32}, // format 14
-        {6'd0, 6'd24, 6'd8, 6'd32}, // format 13
-        {6'd0, 6'd0, 6'd32, 6'd32}, // format 12
-        {6'd2, 6'd10, 6'd10, 6'd10}, // format 11
-        {6'd8, 6'd8, 6'd8, 6'd8}, // format 10
-        {6'd0, 6'd10, 6'd11, 6'd11}, // format 9
-        {6'd0, 6'd0, 6'd8, 6'd24}, // format 8
-        {6'd0, 6'd0, 6'd16, 6'd16}, // format 7
-        {6'd0, 6'd0, 6'd8, 6'd8}, // format 6
-        {6'd32, 6'd32, 6'd32, 6'd32}, // format 5
-        {6'd16, 6'd16, 6'd16, 6'd16}, // format 4
-        {6'd0, 6'd0, 6'd0, 6'd32}, // format 3
-        {6'd0, 6'd0, 6'd0, 6'd16}, // format 2
-        {6'd0, 6'd0, 6'd0, 6'd8}, // format 1
-        {6'd0, 6'd0, 6'd0, 6'd0}  // format 0
-    };
-    localparam logic [15:0][3:0][6:0] FORMAT_SAMPLE_COUNTS = {
-        {7'd0, 7'd0, 7'd0, 7'd0}, // format 15
-        {7'd0, 7'd5, 7'd5, 7'd6}, // format 14
-        {7'd0, 7'd8, 7'd8, 7'd8}, // format 13
-        {7'd0, 7'd0, 7'd8, 7'd8}, // format 12
-        {7'd16, 7'd16, 7'd16, 7'd16}, // format 11
-        {7'd16, 7'd16, 7'd16, 7'd16}, // format 10
-        {7'd0, 7'd16, 7'd16, 7'd16}, // format 9
-        {7'd0, 7'd0, 7'd16, 7'd16}, // format 8
-        {7'd0, 7'd0, 7'd16, 7'd16}, // format 7
-        {7'd0, 7'd0, 7'd32, 7'd32}, // format 6
-        {7'd4, 7'd4, 7'd4, 7'd4}, // format 5
-        {7'd8, 7'd8, 7'd8, 7'd8}, // format 4
-        {7'd0, 7'd0, 7'd0, 7'd16}, // format 3
-        {7'd0, 7'd0, 7'd0, 7'd32}, // format 2
-        {7'd0, 7'd0, 7'd0, 7'd64}, // format 1
-        {7'd0, 7'd0, 7'd0, 7'd0}  // format 0
-    };
 
     // Maximum active delta lanes per channel across the format tables.
     localparam logic [3:0][5:0] CHANNEL_MAX_DELTAS = {6'd15, 6'd15, 6'd31, 6'd63};
@@ -244,8 +205,8 @@ module uddc_channel_split
 
     // Compute each channel's index field from its length and the preceding
     // lengths. Within either package direction, index zero is at the low end.
-    assign header_sample_widths = FORMAT_WIDTHS[header_format_id];
-    assign header_sample_counts = FORMAT_SAMPLE_COUNTS[header_format_id];
+    assign header_sample_widths = uddc_format_pkg::SAMPLE_WIDTH[header_format_id];
+    assign header_sample_counts = uddc_format_pkg::SAMPLES[header_format_id];
     assign index_window = s_pkg_id ? header_edge[191:85] : header_edge[106:0];
     assign index_preceding[0] = '0;
     assign index_preceding[1] = index_lengths[0];
@@ -362,7 +323,7 @@ module uddc_channel_split
 
     // Place all anchors first, followed by the channel delta fields. Anchor
     // addresses are local to the edge window; delta addresses span the region.
-    assign anchor_widths = FORMAT_WIDTHS[offset_format_id];
+    assign anchor_widths = uddc_format_pkg::SAMPLE_WIDTH[offset_format_id];
     assign anchor_preceding[0] = '0;
     assign anchor_preceding[1] = 8'(anchor_widths[0]);
     assign anchor_preceding[2] = 8'(anchor_widths[0]) + 8'(anchor_widths[1]);
@@ -416,7 +377,7 @@ module uddc_channel_split
             endcase
         end
     end
-    assign layout_sample_widths = FORMAT_WIDTHS[layout_format_id];
+    assign layout_sample_widths = uddc_format_pkg::SAMPLE_WIDTH[layout_format_id];
     assign layout_words = {32'b0, layout_region};
     for (genvar word_index = 0; word_index < 24; word_index++) begin : adjacent_words
         assign layout_word_pairs[word_index] = {layout_words[word_index+1], layout_words[word_index]};
@@ -457,8 +418,8 @@ module uddc_channel_split
     // plane is reserved for the separate anchor; the remaining slots get
     // the low SAMPLE_WIDTH bits of each sign-extended delta.
     for (genvar format_id = 0; format_id < 16; format_id++) begin : pack_format
-        localparam logic [3:0][5:0] SAMPLE_WIDTHS = FORMAT_WIDTHS[format_id];
-        localparam logic [3:0][6:0] SAMPLE_COUNTS = FORMAT_SAMPLE_COUNTS[format_id];
+        localparam logic [3:0][5:0] SAMPLE_WIDTHS = uddc_format_pkg::SAMPLE_WIDTH[format_id];
+        localparam logic [3:0][6:0] SAMPLE_COUNTS = uddc_format_pkg::SAMPLES[format_id];
         localparam logic [10:0] PLANE0_BITS = 11'(SAMPLE_WIDTHS[0]) * 11'(SAMPLE_COUNTS[0]);
         localparam logic [10:0] PLANE1_BITS = 11'(SAMPLE_WIDTHS[1]) * 11'(SAMPLE_COUNTS[1]);
         localparam logic [10:0] PLANE2_BITS = 11'(SAMPLE_WIDTHS[2]) * 11'(SAMPLE_COUNTS[2]);

@@ -1,4 +1,4 @@
-rtl/de_rs_reg.v
+rtl/de_rs_reg.sv
 rtl/udc_enc_package.sv
 rtl/udc_enc_stream.sv
 rtl/udc_enc_split.sv
@@ -10,6 +10,7 @@ rtl/udc_enc_delta.sv
 rtl/udc_enc_index_sel.sv
 rtl/udc_enc_candidate_sel.sv
 rtl/udc_dic_enc.sv
+rtl/uddc_format_pkg.sv
 rtl/uddc_dec_split.sv
 rtl/uddc_clear_recon.sv
 rtl/uddc_parse_stage.sv
