@@ -2,7 +2,8 @@
 
 - In UDDC decode RTL and the shared register slice, use explicitly sized
   `logic` vectors and single-bit `logic`. Express datapaths directly without
-  user-defined functions. Use named `for (genvar ...)` blocks inside explicit
+  user-defined functions. Declare format constants locally in each decoder
+  module. Keep decoder RTL free of package declarations, imports and scope-qualified names. Use named `for (genvar ...)` blocks inside explicit
   `generate/endgenerate` regions for replicated hardware, including nested
   channel and sample lanes.
 - Declare one variable per declaration and per line, including function

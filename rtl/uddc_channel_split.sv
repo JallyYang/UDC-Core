@@ -38,6 +38,42 @@ module uddc_channel_split
         output logic m_error
     );
 
+    localparam logic [3:0][5:0] FORMAT_WIDTHS [0:15] = '{
+        {6'd0, 6'd0, 6'd0, 6'd0},  // Format 0
+        {6'd0, 6'd0, 6'd0, 6'd8},  // Format 1
+        {6'd0, 6'd0, 6'd0, 6'd16},  // Format 2
+        {6'd0, 6'd0, 6'd0, 6'd32},  // Format 3
+        {6'd16, 6'd16, 6'd16, 6'd16},  // Format 4
+        {6'd32, 6'd32, 6'd32, 6'd32},  // Format 5
+        {6'd0, 6'd0, 6'd8, 6'd8},  // Format 6
+        {6'd0, 6'd0, 6'd16, 6'd16},  // Format 7
+        {6'd0, 6'd0, 6'd8, 6'd24},  // Format 8
+        {6'd0, 6'd10, 6'd11, 6'd11},  // Format 9
+        {6'd8, 6'd8, 6'd8, 6'd8},  // Format A
+        {6'd2, 6'd10, 6'd10, 6'd10},  // Format B
+        {6'd0, 6'd0, 6'd32, 6'd32},  // Format C
+        {6'd0, 6'd24, 6'd8, 6'd32},  // Format D
+        {6'd0, 6'd32, 6'd32, 6'd32},  // Format E
+        {6'd0, 6'd0, 6'd0, 6'd0}};  // Format F
+
+    localparam logic [3:0][6:0] FORMAT_SAMPLE_COUNTS [0:15] = '{
+        {7'd0, 7'd0, 7'd0, 7'd0},  // Format 0
+        {7'd0, 7'd0, 7'd0, 7'd64},  // Format 1
+        {7'd0, 7'd0, 7'd0, 7'd32},  // Format 2
+        {7'd0, 7'd0, 7'd0, 7'd16},  // Format 3
+        {7'd8, 7'd8, 7'd8, 7'd8},  // Format 4
+        {7'd4, 7'd4, 7'd4, 7'd4},  // Format 5
+        {7'd0, 7'd0, 7'd32, 7'd32},  // Format 6
+        {7'd0, 7'd0, 7'd16, 7'd16},  // Format 7
+        {7'd0, 7'd0, 7'd16, 7'd16},  // Format 8
+        {7'd0, 7'd16, 7'd16, 7'd16},  // Format 9
+        {7'd16, 7'd16, 7'd16, 7'd16},  // Format A
+        {7'd16, 7'd16, 7'd16, 7'd16},  // Format B
+        {7'd0, 7'd0, 7'd8, 7'd8},  // Format C
+        {7'd0, 7'd8, 7'd8, 7'd8},  // Format D
+        {7'd0, 7'd5, 7'd5, 7'd6},  // Format E
+        {7'd0, 7'd0, 7'd0, 7'd0}};  // Format F
+
     // Maximum active delta lanes per channel across the format tables.
     localparam logic [3:0][5:0] CHANNEL_MAX_DELTAS = {6'd15, 6'd15, 6'd31, 6'd63};
     localparam logic [31:0] METADATA_BITS = UNIT_ID_W+1+1+768+10+10+4+1;
@@ -205,8 +241,8 @@ module uddc_channel_split
 
     // Compute each channel's index field from its length and the preceding
     // lengths. Within either package direction, index zero is at the low end.
-    assign header_sample_widths = uddc_format_pkg::SAMPLE_WIDTH[header_format_id];
-    assign header_sample_counts = uddc_format_pkg::SAMPLES[header_format_id];
+    assign header_sample_widths = FORMAT_WIDTHS[header_format_id];
+    assign header_sample_counts = FORMAT_SAMPLE_COUNTS[header_format_id];
     assign index_window = s_pkg_id ? header_edge[191:85] : header_edge[106:0];
     assign index_preceding[0] = '0;
     assign index_preceding[1] = index_lengths[0];
@@ -327,7 +363,7 @@ module uddc_channel_split
 
     // Place all anchors first, followed by the channel delta fields. Anchor
     // addresses are local to the edge window; delta addresses span the region.
-    assign anchor_widths = uddc_format_pkg::SAMPLE_WIDTH[offset_format_id];
+    assign anchor_widths = FORMAT_WIDTHS[offset_format_id];
     assign anchor_preceding[0] = '0;
     assign anchor_preceding[1] = 8'(anchor_widths[0]);
     assign anchor_preceding[2] = 8'(anchor_widths[0]) + 8'(anchor_widths[1]);
@@ -383,7 +419,7 @@ module uddc_channel_split
             endcase
         end
     end
-    assign layout_sample_widths = uddc_format_pkg::SAMPLE_WIDTH[layout_format_id];
+    assign layout_sample_widths = FORMAT_WIDTHS[layout_format_id];
     assign layout_words = {32'b0, layout_region};
     generate
         for (genvar word_index = 0; word_index < 24; word_index++) begin : adjacent_words
@@ -429,8 +465,8 @@ module uddc_channel_split
     // the low SAMPLE_WIDTH bits of each sign-extended delta.
     generate
         for (genvar format_id = 0; format_id < 16; format_id++) begin : pack_format
-            localparam logic [3:0][5:0] SAMPLE_WIDTHS = uddc_format_pkg::SAMPLE_WIDTH[format_id];
-            localparam logic [3:0][6:0] SAMPLE_COUNTS = uddc_format_pkg::SAMPLES[format_id];
+            localparam logic [3:0][5:0] SAMPLE_WIDTHS = FORMAT_WIDTHS[format_id];
+            localparam logic [3:0][6:0] SAMPLE_COUNTS = FORMAT_SAMPLE_COUNTS[format_id];
             localparam logic [10:0] PLANE0_BITS = 11'(SAMPLE_WIDTHS[0]) * 11'(SAMPLE_COUNTS[0]);
             localparam logic [10:0] PLANE1_BITS = 11'(SAMPLE_WIDTHS[1]) * 11'(SAMPLE_COUNTS[1]);
             localparam logic [10:0] PLANE2_BITS = 11'(SAMPLE_WIDTHS[2]) * 11'(SAMPLE_COUNTS[2]);

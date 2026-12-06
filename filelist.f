@@ -10,7 +10,6 @@ rtl/udc_enc_delta.sv
 rtl/udc_enc_index_sel.sv
 rtl/udc_enc_candidate_sel.sv
 rtl/udc_dic_enc.sv
-rtl/uddc_format_pkg.sv
 rtl/uddc_dec_split.sv
 rtl/uddc_clear_recon.sv
 rtl/uddc_parse_stage.sv
