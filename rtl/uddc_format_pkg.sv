@@ -53,41 +53,41 @@ package uddc_format_pkg;
         {7'd0, 7'd5, 7'd5, 7'd6},  // Format E
         {7'd0, 7'd0, 7'd0, 7'd0}};  // Format F
 
-    localparam logic [8:0] PLANE_BASE [0:15] [0:3] = '{
-        '{9'd0, 9'd0, 9'd0, 9'd0},  // Format 0
-        '{9'd0, 9'd0, 9'd0, 9'd0},  // Format 1
-        '{9'd0, 9'd0, 9'd0, 9'd0},  // Format 2
-        '{9'd0, 9'd0, 9'd0, 9'd0},  // Format 3
-        '{9'd0, 9'd128, 9'd256, 9'd384},  // Format 4
-        '{9'd0, 9'd128, 9'd256, 9'd384},  // Format 5
-        '{9'd0, 9'd256, 9'd0, 9'd0},  // Format 6
-        '{9'd0, 9'd256, 9'd0, 9'd0},  // Format 7
-        '{9'd0, 9'd384, 9'd0, 9'd0},  // Format 8
-        '{9'd0, 9'd176, 9'd352, 9'd0},  // Format 9
-        '{9'd0, 9'd128, 9'd256, 9'd384},  // Format A
-        '{9'd0, 9'd160, 9'd320, 9'd480},  // Format B
-        '{9'd0, 9'd256, 9'd0, 9'd0},  // Format C
-        '{9'd0, 9'd256, 9'd320, 9'd0},  // Format D
-        '{9'd0, 9'd192, 9'd352, 9'd0},  // Format E
-        '{9'd0, 9'd0, 9'd0, 9'd0}};  // Format F
+    localparam logic [3:0][8:0] PLANE_BASE [0:15] = '{
+        {9'd0, 9'd0, 9'd0, 9'd0},  // Format 0
+        {9'd0, 9'd0, 9'd0, 9'd0},  // Format 1
+        {9'd0, 9'd0, 9'd0, 9'd0},  // Format 2
+        {9'd0, 9'd0, 9'd0, 9'd0},  // Format 3
+        {9'd384, 9'd256, 9'd128, 9'd0},  // Format 4
+        {9'd384, 9'd256, 9'd128, 9'd0},  // Format 5
+        {9'd0, 9'd0, 9'd256, 9'd0},  // Format 6
+        {9'd0, 9'd0, 9'd256, 9'd0},  // Format 7
+        {9'd0, 9'd0, 9'd384, 9'd0},  // Format 8
+        {9'd0, 9'd352, 9'd176, 9'd0},  // Format 9
+        {9'd384, 9'd256, 9'd128, 9'd0},  // Format A
+        {9'd480, 9'd320, 9'd160, 9'd0},  // Format B
+        {9'd0, 9'd0, 9'd256, 9'd0},  // Format C
+        {9'd0, 9'd320, 9'd256, 9'd0},  // Format D
+        {9'd0, 9'd352, 9'd192, 9'd0},  // Format E
+        {9'd0, 9'd0, 9'd0, 9'd0}};  // Format F
 
-    localparam logic [6:0] PIXEL_OFFSET [0:15] [0:3] = '{
-        '{7'd0, 7'd0, 7'd0, 7'd0},  // Format 0
-        '{7'd0, 7'd0, 7'd0, 7'd0},  // Format 1
-        '{7'd0, 7'd0, 7'd0, 7'd0},  // Format 2
-        '{7'd0, 7'd0, 7'd0, 7'd0},  // Format 3
-        '{7'd0, 7'd16, 7'd32, 7'd48},  // Format 4
-        '{7'd0, 7'd32, 7'd64, 7'd96},  // Format 5
-        '{7'd0, 7'd8, 7'd0, 7'd0},  // Format 6
-        '{7'd0, 7'd16, 7'd0, 7'd0},  // Format 7
-        '{7'd0, 7'd24, 7'd0, 7'd0},  // Format 8
-        '{7'd0, 7'd11, 7'd22, 7'd0},  // Format 9
-        '{7'd0, 7'd8, 7'd16, 7'd24},  // Format A
-        '{7'd0, 7'd10, 7'd20, 7'd30},  // Format B
-        '{7'd0, 7'd32, 7'd0, 7'd0},  // Format C
-        '{7'd0, 7'd32, 7'd40, 7'd0},  // Format D
-        '{7'd0, 7'd32, 7'd64, 7'd0},  // Format E
-        '{7'd0, 7'd0, 7'd0, 7'd0}};  // Format F
+    localparam logic [3:0][6:0] PIXEL_OFFSET [0:15] = '{
+        {7'd0, 7'd0, 7'd0, 7'd0},  // Format 0
+        {7'd0, 7'd0, 7'd0, 7'd0},  // Format 1
+        {7'd0, 7'd0, 7'd0, 7'd0},  // Format 2
+        {7'd0, 7'd0, 7'd0, 7'd0},  // Format 3
+        {7'd48, 7'd32, 7'd16, 7'd0},  // Format 4
+        {7'd96, 7'd64, 7'd32, 7'd0},  // Format 5
+        {7'd0, 7'd0, 7'd8, 7'd0},  // Format 6
+        {7'd0, 7'd0, 7'd16, 7'd0},  // Format 7
+        {7'd0, 7'd0, 7'd24, 7'd0},  // Format 8
+        {7'd0, 7'd22, 7'd11, 7'd0},  // Format 9
+        {7'd24, 7'd16, 7'd8, 7'd0},  // Format A
+        {7'd30, 7'd20, 7'd10, 7'd0},  // Format B
+        {7'd0, 7'd0, 7'd32, 7'd0},  // Format C
+        {7'd0, 7'd40, 7'd32, 7'd0},  // Format D
+        {7'd0, 7'd64, 7'd32, 7'd0},  // Format E
+        {7'd0, 7'd0, 7'd0, 7'd0}};  // Format F
 
     localparam logic [7:0] PIXEL_WIDTH [0:15] = '{
         8'd0,  // Format 0

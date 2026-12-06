@@ -192,39 +192,45 @@ module uddc_dec_split
 
     assign snapshot_pkg_id = dispatch_state == DISPATCH_PKG1;
 
-    for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : input_completion
-        always_ff @(posedge clk or negedge rst_n) begin
-            if (!rst_n) complete[slot_index] <= 1'b0;
-            else if (unit_dispatch_finished && dispatch_slot == slot_index)
-                complete[slot_index] <= 1'b0;
-            else if (input_accepted && s_last && wr_slot == slot_index)
-                complete[slot_index] <= 1'b1;
+    generate
+        for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : input_completion
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) complete[slot_index] <= 1'b0;
+                else if (unit_dispatch_finished && dispatch_slot == slot_index)
+                    complete[slot_index] <= 1'b0;
+                else if (input_accepted && s_last && wr_slot == slot_index)
+                    complete[slot_index] <= 1'b1;
+            end
         end
-    end
+    endgenerate
 
     // Dispatch has copied all fields into downstream storage. Retiring an
     // older unit with this ID must not release a newly buffered input unit.
-    for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : input_slot_allocation
-        always_ff @(posedge clk or negedge rst_n) begin
-            if (!rst_n) input_allocated[slot_index] <= 1'b0;
-            else if (input_accepted && !collecting && wr_slot == slot_index)
-                input_allocated[slot_index] <= 1'b1;
-            else if (unit_dispatch_finished && dispatch_slot == slot_index)
-                input_allocated[slot_index] <= 1'b0;
+    generate
+        for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : input_slot_allocation
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) input_allocated[slot_index] <= 1'b0;
+                else if (input_accepted && !collecting && wr_slot == slot_index)
+                    input_allocated[slot_index] <= 1'b1;
+                else if (unit_dispatch_finished && dispatch_slot == slot_index)
+                    input_allocated[slot_index] <= 1'b0;
+            end
         end
-    end
+    endgenerate
 
     // A reused input slot may wait behind the older unit with the same ID.
     // Only retirement releases the ID for another downstream context.
-    for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : unit_id_lifetime
-        always_ff @(posedge clk or negedge rst_n) begin
-            if (!rst_n) unit_live[slot_index] <= 1'b0;
-            else if (context_accepted && dispatch_slot == slot_index)
-                unit_live[slot_index] <= 1'b1;
-            else if (retire_valid && retire_unit_id == slot_index)
-                unit_live[slot_index] <= 1'b0;
+    generate
+        for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : unit_id_lifetime
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) unit_live[slot_index] <= 1'b0;
+                else if (context_accepted && dispatch_slot == slot_index)
+                    unit_live[slot_index] <= 1'b1;
+                else if (retire_valid && retire_unit_id == slot_index)
+                    unit_live[slot_index] <= 1'b0;
+            end
         end
-    end
+    endgenerate
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -300,17 +306,19 @@ module uddc_dec_split
 
     // Update each slot independently. A context accepted on its first input
     // beat is already delivered, so clearing takes explicit priority.
-    for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : context_pending_flag
-        always_ff @(posedge clk or negedge rst_n) begin
-            if (!rst_n) begin
-                started[slot_index] <= 1'b0;
-            end else if (context_accepted && dispatch_slot == slot_index) begin
-                started[slot_index] <= 1'b0;
-            end else if (input_accepted && !collecting && wr_slot == slot_index) begin
-                started[slot_index] <= 1'b1;
+    generate
+        for (genvar slot_index = 0; slot_index < UNIT_SLOTS; slot_index++) begin : context_pending_flag
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    started[slot_index] <= 1'b0;
+                end else if (context_accepted && dispatch_slot == slot_index) begin
+                    started[slot_index] <= 1'b0;
+                end else if (input_accepted && !collecting && wr_slot == slot_index) begin
+                    started[slot_index] <= 1'b1;
+                end
             end
         end
-    end
+    endgenerate
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin

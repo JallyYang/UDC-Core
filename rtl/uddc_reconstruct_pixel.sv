@@ -29,20 +29,24 @@ module uddc_reconstruct_pixel
     localparam logic [31:0] OUTPUT_WIDTH = UNIT_ID_W+1+4+7+1+512;
 
     logic [511:0] pixels;
-    always_comb begin
-        pixels = '0;
-        for (logic [2:0] c = '0; c < 3'd4; c++) begin
-            automatic logic [5:0] width = SAMPLE_WIDTH[s_fmt][c[1:0]];
-            for (logic [6:0] k = '0; k < 7'd64; k++) begin
-                automatic logic [8:0] src = PLANE_BASE[s_fmt][c[1:0]] + 9'(k)*9'(width);
-                automatic logic [8:0] dst = s_fmt == 4'he ? (9'd3*9'(k) + 9'(c)) << 5 :
-                    9'(k)*9'(PIXEL_WIDTH[s_fmt]) + 9'(PIXEL_OFFSET[s_fmt][c[1:0]]);
-                if (k < SAMPLES[s_fmt][c[1:0]])
-                    for (logic [5:0] b = '0; b < 6'd32; b++)
-                        if (b < width) pixels[dst+9'(b)] = s_planes[src+9'(b)];
+    logic [511:0] pixels_by_format [0:15];
+    assign pixels = pixels_by_format[s_fmt];
+    generate
+        for (genvar fmt = 0; fmt < 16; fmt++) begin : pixel_format
+            if (CHANNELS[fmt] == 0) begin : reserved_format
+                assign pixels_by_format[fmt] = '0;
+            end
+            for (genvar c = 0; c < CHANNELS[fmt]; c++) begin : channel
+                localparam logic [5:0] WIDTH = SAMPLE_WIDTH[fmt][c];
+                for (genvar k = 0; k < SAMPLES[fmt][c]; k++) begin : sample
+                    localparam logic [8:0] SRC = PLANE_BASE[fmt][c] + 9'(k)*9'(WIDTH);
+                    localparam logic [8:0] DST = fmt == 14 ? 9'((3*k+c)*32) :
+                        9'(k)*9'(PIXEL_WIDTH[fmt]) + 9'(PIXEL_OFFSET[fmt][c]);
+                    assign pixels_by_format[fmt][DST +: WIDTH] = s_planes[SRC +: WIDTH];
+                end
             end
         end
-    end
+    endgenerate
 
     // Payload order (MSB to LSB) follows the named port concatenations.
     de_rs_reg #(.NORST(1), .PLD_W(OUTPUT_WIDTH)) u_output_slice (

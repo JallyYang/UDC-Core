@@ -31,25 +31,32 @@ module uddc_correlation
     localparam logic [31:0] OUTPUT_WIDTH = UNIT_ID_W+1+4+1+7+1+512;
 
     logic [511:0] restored_planes;
-    always_comb begin
-        restored_planes = s_planes;
-        if (s_fmt inside {4'd4,4'd5,4'd9,4'd10,4'd11}) begin
-            for (logic [1:0] c = '0; c < 2'd3; c++) begin
-                automatic logic [5:0] width = SAMPLE_WIDTH[s_fmt][c];
-                automatic logic [5:0] green_width = SAMPLE_WIDTH[s_fmt][1];
-                for (logic [4:0] k = '0; k < 5'd16; k++) begin
-                    automatic logic [8:0] dst = PLANE_BASE[s_fmt][c] + 9'(k)*9'(width);
-                    automatic logic [8:0] src = PLANE_BASE[s_fmt][1] + 9'(k)*9'(green_width);
-                    automatic logic [31:0] green = 32'(s_planes >> src) & ((32'd1 << green_width)-32'd1);
-                    automatic logic [31:0] value = 32'(s_planes >> dst) +
-                        ((s_fmt == 4'd9 && c == 2'd2) ? green >> 1 : green);
-                    if (c != 2'd1 && 7'(k) < SAMPLES[s_fmt][c])
-                        for (logic [5:0] b = '0; b < 6'd32; b++)
-                            if (b < width) restored_planes[dst+9'(b)] = value[b[4:0]];
+    logic [511:0] planes_by_format [0:15];
+    assign restored_planes = planes_by_format[s_fmt];
+    generate
+        for (genvar fmt = 0; fmt < 16; fmt++) begin : color_format
+            if (fmt == 4 || fmt == 5 || fmt == 9 || fmt == 10 || fmt == 11) begin : decorrelated
+                localparam logic [5:0] GREEN_WIDTH = SAMPLE_WIDTH[fmt][1];
+                for (genvar c = 0; c < CHANNELS[fmt]; c++) begin : channel
+                    localparam logic [5:0] WIDTH = SAMPLE_WIDTH[fmt][c];
+                    for (genvar k = 0; k < SAMPLES[fmt][c]; k++) begin : sample
+                        localparam logic [8:0] POS = PLANE_BASE[fmt][c] + 9'(k)*9'(WIDTH);
+                        if (c == 0 || c == 2) begin : restore_color
+                            localparam logic [8:0] SRC = PLANE_BASE[fmt][1] + 9'(k)*9'(GREEN_WIDTH);
+                            logic [GREEN_WIDTH-1:0] green;
+                            assign green = s_planes[SRC +: GREEN_WIDTH];
+                            assign planes_by_format[fmt][POS +: WIDTH] = s_planes[POS +: WIDTH] +
+                                WIDTH'(green >> ((fmt == 9 && c == 2) ? 1 : 0));
+                        end else begin : copy_channel
+                            assign planes_by_format[fmt][POS +: WIDTH] = s_planes[POS +: WIDTH];
+                        end
+                    end
                 end
+            end else begin : bypass
+                assign planes_by_format[fmt] = s_planes;
             end
         end
-    end
+    endgenerate
 
     // Pixel reconstruction can capture color recovery in its own output
     // register: the intervening transpose is routing, not another sum stage.

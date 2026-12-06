@@ -217,109 +217,113 @@ module uddc_channel_split
     assign index_next_error = header_error ||
         (!s_pkg_id && 10'(index_next_end) > header_available_bits) || (|invalid_indexes);
 
-    for (genvar channel = 0; channel < 4; channel++) begin : index_channel
-        logic [5:0] sample_width;
-        logic [6:0] sample_count;
-        logic [2:0] index_width;
-        logic [6:0] index_count;
-        logic [6:0] start_from_edge;
-        logic [6:0] index_start;
-        logic [159:0] index_field;
-        logic [4:0] terminal_index;
-        logic [4:0] global_index;
+    generate
+        for (genvar channel = 0; channel < 4; channel++) begin : index_channel
+            logic [5:0] sample_width;
+            logic [6:0] sample_count;
+            logic [2:0] index_width;
+            logic [6:0] index_count;
+            logic [6:0] start_from_edge;
+            logic [6:0] index_start;
+            logic [159:0] index_field;
+            logic [4:0] terminal_index;
+            logic [4:0] global_index;
 
-        assign sample_width = header_sample_widths[channel];
-        assign sample_count = header_sample_counts[channel];
-        assign index_width = sample_width == 6'd32 ? 3'd5 :
-            (sample_width >= 6'd16 ? 3'd4 : 3'd3);
-        assign index_count = header_strategy[channel] ? sample_count >> 1 : 7'd1;
-        assign index_lengths[channel] = sample_count == 0 ? 7'd0 :
-            index_count * 7'(index_width);
-        assign start_from_edge = header_size_bits + index_preceding[channel];
-        assign index_start = s_pkg_id ? 7'd107-start_from_edge-index_lengths[channel] :
-            start_from_edge;
-        assign index_field = {64'b0, 96'(index_window >> index_start)};
-        assign terminal_index = (5'b1 << index_width) - 5'd1;
-        assign global_index = index_field[4:0] & terminal_index;
+            assign sample_width = header_sample_widths[channel];
+            assign sample_count = header_sample_counts[channel];
+            assign index_width = sample_width == 6'd32 ? 3'd5 :
+                (sample_width >= 6'd16 ? 3'd4 : 3'd3);
+            assign index_count = header_strategy[channel] ? sample_count >> 1 : 7'd1;
+            assign index_lengths[channel] = sample_count == 0 ? 7'd0 :
+                index_count * 7'(index_width);
+            assign start_from_edge = header_size_bits + index_preceding[channel];
+            assign index_start = s_pkg_id ? 7'd107-start_from_edge-index_lengths[channel] :
+                start_from_edge;
+            assign index_field = {64'b0, 96'(index_window >> index_start)};
+            assign terminal_index = (5'b1 << index_width) - 5'd1;
+            assign global_index = index_field[4:0] & terminal_index;
 
-        for (genvar sample = 0; sample < 63; sample++) begin : delta_index
-            if (sample < CHANNEL_MAX_DELTAS[channel]) begin : active_lane
-                localparam logic [5:0] PAIR = 6'(sample / 2);
-                logic applicable;
-                logic [4:0] pair_index;
-                logic [4:0] width_index;
-                logic [5:0] ordinary_width;
-                logic valid_width;
+            for (genvar sample = 0; sample < 63; sample++) begin : delta_index
+                if (sample < CHANNEL_MAX_DELTAS[channel]) begin : active_lane
+                    localparam logic [5:0] PAIR = 6'(sample / 2);
+                    logic applicable;
+                    logic [4:0] pair_index;
+                    logic [4:0] width_index;
+                    logic [5:0] ordinary_width;
+                    logic valid_width;
 
-                assign applicable = sample_count > 7'(sample + 1);
-                assign pair_index = index_width == 3'd3 ? {2'b0, index_field[PAIR*3 +: 3]} :
-                    (index_width == 3'd4 ? {1'b0, index_field[PAIR*4 +: 4]} :
-                     index_field[PAIR*5 +: 5]);
-                assign width_index = header_strategy[channel] ? pair_index : global_index;
-                assign ordinary_width = 6'(width_index) + 6'd1;
-                assign valid_width = width_index == 0 ||
-                    (width_index < terminal_index && ordinary_width <= sample_width) ||
-                    (width_index == terminal_index && sample_width > 6'(terminal_index));
-                assign invalid_indexes[channel][sample] = applicable && !valid_width;
-                assign index_next_widths[channel][sample] =
-                    !applicable || !valid_width || width_index == 0 ? 6'd0 :
-                    (width_index == terminal_index ? sample_width : ordinary_width);
-            end else begin : unused_lane
-                assign invalid_indexes[channel][sample] = 1'b0;
-                assign index_next_widths[channel][sample] = '0;
+                    assign applicable = sample_count > 7'(sample + 1);
+                    assign pair_index = index_width == 3'd3 ? {2'b0, index_field[PAIR*3 +: 3]} :
+                        (index_width == 3'd4 ? {1'b0, index_field[PAIR*4 +: 4]} :
+                         index_field[PAIR*5 +: 5]);
+                    assign width_index = header_strategy[channel] ? pair_index : global_index;
+                    assign ordinary_width = 6'(width_index) + 6'd1;
+                    assign valid_width = width_index == 0 ||
+                        (width_index < terminal_index && ordinary_width <= sample_width) ||
+                        (width_index == terminal_index && sample_width > 6'(terminal_index));
+                    assign invalid_indexes[channel][sample] = applicable && !valid_width;
+                    assign index_next_widths[channel][sample] =
+                        !applicable || !valid_width || width_index == 0 ? 6'd0 :
+                        (width_index == terminal_index ? sample_width : ordinary_width);
+                end else begin : unused_lane
+                    assign invalid_indexes[channel][sample] = 1'b0;
+                    assign index_next_widths[channel][sample] = '0;
+                end
             end
         end
-    end
+    endgenerate
 
     // All channels and sample positions within a level are independent.
     // The last three levels read the selected OFFSET boundary.
-    for (genvar channel = 0; channel < 4; channel++) begin : prefix_channel
-        for (genvar sample = 0; sample < 64; sample++) begin : prefix_sample
-            if (sample < 63) begin : width_input
-                assign prefix_widths[channel][sample] = 10'(index_widths[channel][sample]);
-            end else begin : zero_input
-                assign prefix_widths[channel][sample] = '0;
-            end
+    generate
+        for (genvar channel = 0; channel < 4; channel++) begin : prefix_channel
+            for (genvar sample = 0; sample < 64; sample++) begin : prefix_sample
+                if (sample < 63) begin : width_input
+                    assign prefix_widths[channel][sample] = 10'(index_widths[channel][sample]);
+                end else begin : zero_input
+                    assign prefix_widths[channel][sample] = '0;
+                end
 
-            if (sample >= 1) begin : distance_1
-                assign prefix_sums_1[channel][sample] =
-                    prefix_widths[channel][sample] + prefix_widths[channel][sample-1];
-            end else begin : pass_1
-                assign prefix_sums_1[channel][sample] = prefix_widths[channel][sample];
-            end
-            if (sample >= 2) begin : distance_2
-                assign prefix_sums_2[channel][sample] =
-                    prefix_sums_1[channel][sample] + prefix_sums_1[channel][sample-2];
-            end else begin : pass_2
-                assign prefix_sums_2[channel][sample] = prefix_sums_1[channel][sample];
-            end
-            if (sample >= 4) begin : distance_4
-                assign offset_next_prefix_partial[channel][sample] =
-                    prefix_sums_2[channel][sample] + prefix_sums_2[channel][sample-4];
-            end else begin : pass_4
-                assign offset_next_prefix_partial[channel][sample] = prefix_sums_2[channel][sample];
-            end
+                if (sample >= 1) begin : distance_1
+                    assign prefix_sums_1[channel][sample] =
+                        prefix_widths[channel][sample] + prefix_widths[channel][sample-1];
+                end else begin : pass_1
+                    assign prefix_sums_1[channel][sample] = prefix_widths[channel][sample];
+                end
+                if (sample >= 2) begin : distance_2
+                    assign prefix_sums_2[channel][sample] =
+                        prefix_sums_1[channel][sample] + prefix_sums_1[channel][sample-2];
+                end else begin : pass_2
+                    assign prefix_sums_2[channel][sample] = prefix_sums_1[channel][sample];
+                end
+                if (sample >= 4) begin : distance_4
+                    assign offset_next_prefix_partial[channel][sample] =
+                        prefix_sums_2[channel][sample] + prefix_sums_2[channel][sample-4];
+                end else begin : pass_4
+                    assign offset_next_prefix_partial[channel][sample] = prefix_sums_2[channel][sample];
+                end
 
-            if (sample >= 8) begin : distance_8
-                assign prefix_sums_8[channel][sample] =
-                    offset_prefix_partial[channel][sample] + offset_prefix_partial[channel][sample-8];
-            end else begin : pass_8
-                assign prefix_sums_8[channel][sample] = offset_prefix_partial[channel][sample];
-            end
-            if (sample >= 16) begin : distance_16
-                assign prefix_sums_16[channel][sample] =
-                    prefix_sums_8[channel][sample] + prefix_sums_8[channel][sample-16];
-            end else begin : pass_16
-                assign prefix_sums_16[channel][sample] = prefix_sums_8[channel][sample];
-            end
-            if (sample >= 32) begin : distance_32
-                assign layout_prefix[channel][sample] =
-                    prefix_sums_16[channel][sample] + prefix_sums_16[channel][sample-32];
-            end else begin : pass_32
-                assign layout_prefix[channel][sample] = prefix_sums_16[channel][sample];
+                if (sample >= 8) begin : distance_8
+                    assign prefix_sums_8[channel][sample] =
+                        offset_prefix_partial[channel][sample] + offset_prefix_partial[channel][sample-8];
+                end else begin : pass_8
+                    assign prefix_sums_8[channel][sample] = offset_prefix_partial[channel][sample];
+                end
+                if (sample >= 16) begin : distance_16
+                    assign prefix_sums_16[channel][sample] =
+                        prefix_sums_8[channel][sample] + prefix_sums_8[channel][sample-16];
+                end else begin : pass_16
+                    assign prefix_sums_16[channel][sample] = prefix_sums_8[channel][sample];
+                end
+                if (sample >= 32) begin : distance_32
+                    assign layout_prefix[channel][sample] =
+                        prefix_sums_16[channel][sample] + prefix_sums_16[channel][sample-32];
+                end else begin : pass_32
+                    assign layout_prefix[channel][sample] = prefix_sums_16[channel][sample];
+                end
             end
         end
-    end
+    endgenerate
 
     // Place all anchors first, followed by the channel delta fields. Anchor
     // addresses are local to the edge window; delta addresses span the region.
@@ -341,29 +345,31 @@ module uddc_channel_split
         layout_used_bits > offset_region_bits || layout_used_bits > offset_available_bits;
     assign layout_next_size_bytes = 7'((layout_used_bits + 10'd7) >> 3);
 
-    for (genvar channel = 0; channel < 4; channel++) begin : layout_channel
-        logic [7:0] anchor_start_from_edge;
-        logic [7:0] anchor_end_from_edge;
-        logic [9:0] delta_start_from_edge;
-        logic [9:0] delta_end_from_edge;
+    generate
+        for (genvar channel = 0; channel < 4; channel++) begin : layout_channel
+            logic [7:0] anchor_start_from_edge;
+            logic [7:0] anchor_end_from_edge;
+            logic [9:0] delta_start_from_edge;
+            logic [9:0] delta_end_from_edge;
 
-        assign delta_lengths[channel] = anchor_widths[channel] == 0 ? 10'd0 :
-            layout_prefix[channel][63];
-        assign anchor_start_from_edge = 8'(offset_index_end) + anchor_preceding[channel];
-        assign anchor_end_from_edge = anchor_start_from_edge + 8'(anchor_widths[channel]);
-        assign delta_start_from_edge = 10'(anchors_end) + delta_preceding[channel];
-        assign delta_end_from_edge = delta_start_from_edge + delta_lengths[channel];
+            assign delta_lengths[channel] = anchor_widths[channel] == 0 ? 10'd0 :
+                layout_prefix[channel][63];
+            assign anchor_start_from_edge = 8'(offset_index_end) + anchor_preceding[channel];
+            assign anchor_end_from_edge = anchor_start_from_edge + 8'(anchor_widths[channel]);
+            assign delta_start_from_edge = 10'(anchors_end) + delta_preceding[channel];
+            assign delta_end_from_edge = delta_start_from_edge + delta_lengths[channel];
 
-        assign layout_next_anchor_start[channel] = anchor_widths[channel] == 0 ? 8'd0 :
-            (offset_package_id ? 8'd192-anchor_end_from_edge : anchor_start_from_edge);
-        assign layout_next_delta_start[channel] = anchor_widths[channel] == 0 ? 10'd0 :
-            (offset_package_id ? offset_region_bits-delta_end_from_edge : delta_start_from_edge);
-        assign layout_next_delta_offset[channel][0] = '0;
-        for (genvar sample = 1; sample < 63; sample++) begin : delta_offset
-            assign layout_next_delta_offset[channel][sample] = anchor_widths[channel] == 0 ?
-                10'd0 : layout_prefix[channel][sample-1];
+            assign layout_next_anchor_start[channel] = anchor_widths[channel] == 0 ? 8'd0 :
+                (offset_package_id ? 8'd192-anchor_end_from_edge : anchor_start_from_edge);
+            assign layout_next_delta_start[channel] = anchor_widths[channel] == 0 ? 10'd0 :
+                (offset_package_id ? offset_region_bits-delta_end_from_edge : delta_start_from_edge);
+            assign layout_next_delta_offset[channel][0] = '0;
+            for (genvar sample = 1; sample < 63; sample++) begin : delta_offset
+                assign layout_next_delta_offset[channel][sample] = anchor_widths[channel] == 0 ?
+                    10'd0 : layout_prefix[channel][sample-1];
+            end
         end
-    end
+    endgenerate
 
     // Extract anchors from the edge and deltas from adjacent 32-bit words.
     always_comb begin
@@ -379,72 +385,78 @@ module uddc_channel_split
     end
     assign layout_sample_widths = uddc_format_pkg::SAMPLE_WIDTH[layout_format_id];
     assign layout_words = {32'b0, layout_region};
-    for (genvar word_index = 0; word_index < 24; word_index++) begin : adjacent_words
-        assign layout_word_pairs[word_index] = {layout_words[word_index+1], layout_words[word_index]};
-    end
+    generate
+        for (genvar word_index = 0; word_index < 24; word_index++) begin : adjacent_words
+            assign layout_word_pairs[word_index] = {layout_words[word_index+1], layout_words[word_index]};
+        end
+    endgenerate
 
-    for (genvar channel = 0; channel < 4; channel++) begin : extract_channel
-        logic [31:0] anchor;
-        logic [31:0] anchor_mask;
+    generate
+        for (genvar channel = 0; channel < 4; channel++) begin : extract_channel
+            logic [31:0] anchor;
+            logic [31:0] anchor_mask;
 
-        assign anchor = 32'(layout_edge >> layout_anchor_start[channel]);
-        assign anchor_mask = 32'hffff_ffff >> (6'd32-layout_sample_widths[channel]);
-        assign parsed_anchors[channel] = parsed_error ? 32'd0 : anchor & anchor_mask;
+            assign anchor = 32'(layout_edge >> layout_anchor_start[channel]);
+            assign anchor_mask = 32'hffff_ffff >> (6'd32-layout_sample_widths[channel]);
+            assign parsed_anchors[channel] = parsed_error ? 32'd0 : anchor & anchor_mask;
 
-        for (genvar sample = 0; sample < 63; sample++) begin : delta_sample
-            if (sample < CHANNEL_MAX_DELTAS[channel]) begin : active_lane
-                logic [5:0] width;
-                logic [9:0] position;
-                logic [63:0] word_pair;
-                logic [31:0] aligned;
-                logic [5:0] sign_shift;
+            for (genvar sample = 0; sample < 63; sample++) begin : delta_sample
+                if (sample < CHANNEL_MAX_DELTAS[channel]) begin : active_lane
+                    logic [5:0] width;
+                    logic [9:0] position;
+                    logic [63:0] word_pair;
+                    logic [31:0] aligned;
+                    logic [5:0] sign_shift;
 
-                assign width = layout_widths[channel][sample];
-                assign position = layout_delta_start[channel] + layout_delta_offset[channel][sample];
-                assign word_pair = layout_word_pairs[position[9:5]];
-                assign aligned = 32'(word_pair >> position[4:0]);
-                // The left shift discards bits above the encoded width. The
-                // arithmetic right shift sign-extends the remaining field.
-                assign sign_shift = 6'd32 - width;
-                assign expanded_deltas[channel][sample] = width == 0 ? 32'd0 :
-                    $unsigned($signed(aligned << sign_shift) >>> sign_shift);
-            end else begin : unused_lane
-                assign expanded_deltas[channel][sample] = '0;
+                    assign width = layout_widths[channel][sample];
+                    assign position = layout_delta_start[channel] + layout_delta_offset[channel][sample];
+                    assign word_pair = layout_word_pairs[position[9:5]];
+                    assign aligned = 32'(word_pair >> position[4:0]);
+                    // The left shift discards bits above the encoded width. The
+                    // arithmetic right shift sign-extends the remaining field.
+                    assign sign_shift = 6'd32 - width;
+                    assign expanded_deltas[channel][sample] = width == 0 ? 32'd0 :
+                        $unsigned($signed(aligned << sign_shift) >>> sign_shift);
+                end else begin : unused_lane
+                    assign expanded_deltas[channel][sample] = '0;
+                end
             end
         end
-    end
+    endgenerate
 
     // Wire each format's output planes at elaboration. Slot zero of each
     // plane is reserved for the separate anchor; the remaining slots get
     // the low SAMPLE_WIDTH bits of each sign-extended delta.
-    for (genvar format_id = 0; format_id < 16; format_id++) begin : pack_format
-        localparam logic [3:0][5:0] SAMPLE_WIDTHS = uddc_format_pkg::SAMPLE_WIDTH[format_id];
-        localparam logic [3:0][6:0] SAMPLE_COUNTS = uddc_format_pkg::SAMPLES[format_id];
-        localparam logic [10:0] PLANE0_BITS = 11'(SAMPLE_WIDTHS[0]) * 11'(SAMPLE_COUNTS[0]);
-        localparam logic [10:0] PLANE1_BITS = 11'(SAMPLE_WIDTHS[1]) * 11'(SAMPLE_COUNTS[1]);
-        localparam logic [10:0] PLANE2_BITS = 11'(SAMPLE_WIDTHS[2]) * 11'(SAMPLE_COUNTS[2]);
-        localparam logic [10:0] PLANE3_BITS = 11'(SAMPLE_WIDTHS[3]) * 11'(SAMPLE_COUNTS[3]);
-        localparam logic [3:0][10:0] PLANE_BASES =
-            {PLANE0_BITS+PLANE1_BITS+PLANE2_BITS, PLANE0_BITS+PLANE1_BITS, PLANE0_BITS, 11'd0};
-        localparam logic [10:0] FORMAT_BITS = PLANE0_BITS+PLANE1_BITS+PLANE2_BITS+PLANE3_BITS;
+    generate
+        for (genvar format_id = 0; format_id < 16; format_id++) begin : pack_format
+            localparam logic [3:0][5:0] SAMPLE_WIDTHS = uddc_format_pkg::SAMPLE_WIDTH[format_id];
+            localparam logic [3:0][6:0] SAMPLE_COUNTS = uddc_format_pkg::SAMPLES[format_id];
+            localparam logic [10:0] PLANE0_BITS = 11'(SAMPLE_WIDTHS[0]) * 11'(SAMPLE_COUNTS[0]);
+            localparam logic [10:0] PLANE1_BITS = 11'(SAMPLE_WIDTHS[1]) * 11'(SAMPLE_COUNTS[1]);
+            localparam logic [10:0] PLANE2_BITS = 11'(SAMPLE_WIDTHS[2]) * 11'(SAMPLE_COUNTS[2]);
+            localparam logic [10:0] PLANE3_BITS = 11'(SAMPLE_WIDTHS[3]) * 11'(SAMPLE_COUNTS[3]);
+            localparam logic [3:0][10:0] PLANE_BASES =
+                {PLANE0_BITS+PLANE1_BITS+PLANE2_BITS, PLANE0_BITS+PLANE1_BITS, PLANE0_BITS, 11'd0};
+            localparam logic [10:0] FORMAT_BITS = PLANE0_BITS+PLANE1_BITS+PLANE2_BITS+PLANE3_BITS;
 
-        for (genvar channel = 0; channel < 4; channel++) begin : output_plane
-            if (SAMPLE_COUNTS[channel] != 0) begin : active_plane
-                localparam logic [5:0] SAMPLE_WIDTH = SAMPLE_WIDTHS[channel];
+            for (genvar channel = 0; channel < 4; channel++) begin : output_plane
+                if (SAMPLE_COUNTS[channel] != 0) begin : active_plane
+                    localparam logic [5:0] SAMPLE_WIDTH = SAMPLE_WIDTHS[channel];
 
-                assign format_deltas[format_id][9'(PLANE_BASES[channel]) +: SAMPLE_WIDTH] = '0;
-                for (genvar sample = 1; sample < SAMPLE_COUNTS[channel]; sample++) begin : output_sample
-                    localparam logic [8:0] POSITION = 9'(PLANE_BASES[channel]) + 9'(sample)*9'(SAMPLE_WIDTH);
+                    assign format_deltas[format_id][9'(PLANE_BASES[channel]) +: SAMPLE_WIDTH] = '0;
+                    for (genvar sample = 1; sample < SAMPLE_COUNTS[channel]; sample++) begin : output_sample
+                        localparam logic [8:0] POSITION = 9'(PLANE_BASES[channel]) + 9'(sample)*9'(SAMPLE_WIDTH);
 
-                    assign format_deltas[format_id][POSITION +: SAMPLE_WIDTH] =
-                        expanded_deltas[channel][sample-1][SAMPLE_WIDTH-1:0];
+                        assign format_deltas[format_id][POSITION +: SAMPLE_WIDTH] =
+                            expanded_deltas[channel][sample-1][SAMPLE_WIDTH-1:0];
+                    end
                 end
             end
+            if (FORMAT_BITS < 11'd512) begin : unused_bits
+                assign format_deltas[format_id][511:9'(FORMAT_BITS)] = '0;
+            end
         end
-        if (FORMAT_BITS < 11'd512) begin : unused_bits
-            assign format_deltas[format_id][511:9'(FORMAT_BITS)] = '0;
-        end
-    end
+    endgenerate
 
     assign parsed_error = layout_error;
     assign parsed_format_id = parsed_error ? 4'd0 : layout_format_id;
@@ -553,15 +565,17 @@ module uddc_channel_split
     assign snapshot_consumed = layout_valid && layout_ready;
 
     // Consuming the final snapshot clears suppression, even after early success.
-    for (genvar tag = 0; tag < PACKAGE_TAGS; tag++) begin : package_tag
-        always_ff @(posedge clk or negedge rst_n) begin
-            if (!rst_n) result_sent[tag] <= 1'b0;
-            else if (snapshot_consumed && snapshot_tag == (UNIT_ID_W+1)'(tag)) begin
-                if (layout_final_snapshot) result_sent[tag] <= 1'b0;
-                else if (emit_result) result_sent[tag] <= 1'b1;
+    generate
+        for (genvar tag = 0; tag < PACKAGE_TAGS; tag++) begin : package_tag
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) result_sent[tag] <= 1'b0;
+                else if (snapshot_consumed && snapshot_tag == (UNIT_ID_W+1)'(tag)) begin
+                    if (layout_final_snapshot) result_sent[tag] <= 1'b0;
+                    else if (emit_result) result_sent[tag] <= 1'b1;
+                end
             end
         end
-    end
+    endgenerate
 
     // Payload order (MSB to LSB) follows the named port concatenations.
     de_rs_reg #(.NORST(1), .PLD_W(UNIT_ID_W+1+4+1+128+512+7+1)) u_output_slice (

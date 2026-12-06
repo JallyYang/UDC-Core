@@ -38,10 +38,11 @@ fsm_count = 0
 for path in sorted(p for p in (root/'rtl').rglob('*')
                    if p.suffix in ('.sv', '.v', '.svh', '.vh')):
     source = path.read_text()
+    decoder_rtl = path.name.startswith('uddc_') or path.stem == 'de_rs_reg'
     # Scan before preprocessing so disabled branches and unused macros cannot
     # hide a forbidden declaration. Comments, strings and escaped names skip.
     for token in re.finditer(r'//[^\n]*|/\*[\s\S]*?\*/|"(?:\\.|[^"\\])*"|\\[^\s]+|[A-Za-z_$][A-Za-z0-9_$]*', source):
-        if (path.name.startswith('uddc_') or path.stem == 'de_rs_reg') and token.group() in {
+        if decoder_rtl and token.group() in {
                 'function', 'int', 'integer', 'byte', 'shortint', 'longint', 'reg', 'bit', 'wire'}:
             line = source.count('\n', 0, token.start()) + 1
             failures.append(f'{path.relative_to(root)}:{line}: forbidden RTL keyword {token.group()}')
@@ -61,6 +62,14 @@ for path in sorted(p for p in (root/'rtl').rglob('*')
     def visit(node):
         global process_count
         node_kind = kind(node)
+        if decoder_rtl and node_kind == 'SyntaxKind.ForLoopStatement':
+            failure(node, 'use an explicit generate region for replicated decoder hardware')
+        if decoder_rtl and node_kind == 'SyntaxKind.LoopGenerate':
+            parent = node.parent
+            while parent is not None and kind(parent) != 'SyntaxKind.GenerateRegion':
+                parent = parent.parent
+            if parent is None:
+                failure(node, 'enclose the generate loop in generate/endgenerate')
         if node_kind == 'SyntaxKind.Declarator':
             line = source.count('\n', 0, node.name.location.offset) + 1
             declaration_lines[line].append(node.name.rawText)

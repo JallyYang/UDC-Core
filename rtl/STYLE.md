@@ -2,7 +2,9 @@
 
 - In UDDC decode RTL and the shared register slice, use explicitly sized
   `logic` vectors and single-bit `logic`. Express datapaths directly without
-  user-defined functions. Use `genvar` for elaboration-time generate loops.
+  user-defined functions. Use named `for (genvar ...)` blocks inside explicit
+  `generate/endgenerate` regions for replicated hardware, including nested
+  channel and sample lanes.
 - Declare one variable per declaration and per line, including function
   arguments, local variables, parameters and unpacked arrays.
 - Each `always`, `always_comb` or `always_ff` process assigns only one target

@@ -146,6 +146,6 @@ python3 tests/check_rtl_style.py
 
 该脚本在预处理前拒绝 packed/unpacked/匿名结构体，包括未启用分支和未展开的宏，
 UDDC 解码器与共用寄存器另检查显式 logic 类型，并拒绝用户定义的 function。
-脚本检查单变量声明、单目标always、
+脚本检查解码 RTL 的循环是否使用显式 generate 区域，并检查单变量声明、单目标always、
 两套三段式FSM，以及全RTL语法和展开。Codex规则见 [AGENTS.md](../AGENTS.md)。
 实际文件/always数量以脚本输出为准。规范见 [STYLE.md](../rtl/STYLE.md)。
