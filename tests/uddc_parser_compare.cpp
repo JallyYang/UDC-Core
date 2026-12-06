@@ -17,6 +17,42 @@ struct Result {
     int format, decor, size, error, id, package;
     bool operator==(const Result&) const = default;
 };
+// Format 8: paired 24-bit channel, global 8-bit channel. The first
+// group uses 96 bits, two middle groups are empty, and the last uses
+// 72 bits (three samples). Place the same fields at either package edge.
+static Request wide_window_request(bool reverse) {
+    Request request{};
+    request.mode = 5;
+    request.package = reverse;
+    request.available = 96;
+    request.final = 1;
+    request.id = 12;
+    unsigned edge = reverse ? 768 : 0;
+    auto field = [&](unsigned length, auto bit_at) {
+        if (reverse) edge -= length;
+        for (unsigned bit = 0; bit < length; ++bit) {
+            unsigned position = edge + bit;
+            if (bit_at(bit)) request.data[position / 32] |= uint32_t{1} << (position % 32);
+        }
+        if (!reverse) edge += length;
+    };
+    auto value = [&](uint32_t bits, unsigned length) {
+        field(length, [=](unsigned bit) { return (bits >> bit) & 1u; });
+    };
+    value(0, 2);
+    value(8, 4);
+    value(0, 1);
+    value(1, 1);
+    value(0, 1);
+    value(0xff0000ff, 32); // widths 24,24,0,0,0,0,24,24
+    value(3, 3);           // global width 4
+    value(0x8a2345, 24);
+    value(0xb6, 8);
+    field(168, [](unsigned bit) { return ((bit * 13 + bit / 7) % 19) < 9; });
+    field(60, [](unsigned bit) { return ((bit * 7 + bit / 3) % 17) < 8; });
+    return request;
+}
+
 int main(int argc,char **argv) {
     Verilated::commandArgs(argc,argv);
     if(argc!=2) return 2;
@@ -35,6 +71,16 @@ int main(int argc,char **argv) {
         }
         unit_id++;
     }
+    requests.push_back(wide_window_request(false));
+    requests.push_back(wide_window_request(true));
+    // Global index 7 is illegal for format 11's 2-bit fourth channel.
+    Request bad_index{};
+    bad_index.mode = 1;
+    bad_index.available = 32;
+    bad_index.final = 1;
+    bad_index.id = 13;
+    bad_index.data[0] = (11u << 2) | (7u << 20);
+    requests.push_back(bad_index);
     for(int m : {0,6,15}) { Request r{};r.mode=m;r.available=32;r.final=1;r.id=3;requests.push_back(r); }
     for(int f : {0,15}) { Request r{};r.mode=1;r.available=32;r.final=1;r.data[0]=f<<2;r.id=7;requests.push_back(r); }
     Vparser_compare d;
