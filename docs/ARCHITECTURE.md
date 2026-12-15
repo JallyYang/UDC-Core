@@ -81,15 +81,14 @@ flowchart LR
     SPLIT -->|"Clear请求"| CLEAR[uddc_clear_recon]
     CLEAR --> OUTBUF
     SPLIT -->|"区域快照"| PARSE["uddc_channel_split\n4段解析、3可选寄存点"]
-    PARSE --> PREFIX["uddc_delta_cal\n4级前缀累加"]
-    PREFIX --> COLOR["uddc_correlation\n组合颜色恢复"]
-    COLOR --> PIXEL["uddc_reconstruct_pixel\n像素重排寄存"]
+    PARSE --> PREFIX["uddc_delta_cal\n4级分段累加，S7 共享颜色恢复"]
+    PREFIX --> PIXEL["uddc_reconstruct_pixel\n独立 REG OUT"]
     PIXEL -->|"每包64B与错误"| OUTBUF
     OUTBUF --> OUT["原始输出 32B/拍"]
     OUTBUF -->|"retire"| SPLIT
 ```
 
-`uddc_dic_dec` 包装解析、累加、颜色恢复与像素重排，本身不增加寄存级。
+`uddc_dic_dec` 包装按像素位序解析、累加、颜色恢复与输出缓冲，本身不增加寄存级。
 原始路径和 Clear 路径绕过 DIC 算术流水线，但最终都按上下文顺序输出。
 
 ## 3. FIFO、slot 与缓存
@@ -183,13 +182,17 @@ retire 后再交 context；旧 retire 不清除新输入的占用位。默认两
 | --- | --- | --- |
 | `uddc_dec_split` 请求 | 输入缓存和本拍输入转发，选择快照/包号 | 2 份区域快照 |
 | 解析包头与索引 | 固定切片读取包头；定位边缘 107bit 窗口内各通道索引 | INDEX 可选两项缓冲，默认开 |
-| 组长 | 校验索引、各组按对累加编码长度 | OFFSET 可选两项缓冲，默认开 |
-| 窗口地址 | 八组前缀和、锚点和组窗口定位、尺寸与范围 | LAYOUT 可选两项缓冲，默认开 |
-| 提取样本 | 边缘 192bit 窗口取锚点、八个分档窗口按组对齐、局部拆对、符号扩展、按格式固定接线排列平面、结果去重 | 固定两项解析结果缓冲 |
-| `uddc_delta_cal` stage0～3 | 距离1、2、4、8的预测差分累加 | 四个计算级，每级各有两项结果缓冲 |
-| 末级恢复 | 加锚点、组合颜色恢复、像素重排 | `uddc_reconstruct_pixel` 两项缓冲 |
+| 组长 | 校验索引，普通组最多四对，格式 11 的 C3 用 7:3 计数器 | OFFSET 可选两项缓冲，默认开 |
+| 窗口地址 | 八组共用前缀网络，pkg1 在各通道内逆序扫描并计入当前组长，定位锚点与组窗口并检查尺寸和范围 | LAYOUT 可选两项缓冲，默认开 |
+| 提取样本 | 边缘 192bit 窗口取锚点、八个分档窗口按组对齐、按位宽前缀拆对、掩码符号扩展、锚点及差分按像素排列、结果去重 | 固定两项解析结果缓冲 |
+| `uddc_delta_cal` stage0～3 | 距离 1、2、4 的预测累加，S7 做距离 8 累加、颜色恢复或透传 | 四个计算级，每级各有两项结果缓冲 |
+| 独立 REG OUT | 错误屏蔽和原始像素输出 | `uddc_reconstruct_pixel` 两项缓冲 |
 
-后端按格式、有效通道和样本位置用 `generate` 展开。预测源、目标位段及加法宽度在展开时确定，各级用随数据传递的格式号选择 512 bit 结果。每个格式内的输出位段各有一个驱动源。
+S3 将锚点放入各通道首样本，其余位置放符号扩展后的差分。S4～S7 每级并行使用 16 个
+`uddc_simd_add32`，按格式选择第二操作数与进位边界。预测链短于当前距离时加零，
+防止重复加入锚点。格式 1、2、6 在 S7 完成距离 8 的累加。格式 4、5、9、10、11
+在 S6 已完成预测，decor 有效时由 S7 让 C0 和 C2 加上同像素 C1，格式 9 的 C2 取 C1[10:1]。
+其余位置透传。
 
 三个宏均默认 1，可独立设为 0 组合直通。配置、数据结构及逐拍表见
 [UDDC 解析流水](UDDC_PARSER_PIPELINE.md)。单份可完成快照从请求握手到包结果
@@ -199,8 +202,8 @@ retire 后再交 context；旧 retire 不清除新输入的占用位。默认两
 按 `{unit_id,pkg_id}` 去重，最终快照必须发送以清理状态。pkg1 从区域高端开始，
 等区域收齐后调度。所有解析寄存组合使用同一套流式调度规则。
 
-`uddc_correlation` 独立实例默认 `REGISTER_OUTPUT=1`，当前核心显式设为 0。
-加锚点和颜色/像素排列之间无额外寄存器。通道运算按位宽取模，溢出回绕不报错。
+原 `uddc_correlation` 仍可单独使用，保留原平面接口和可选寄存器，已移出核心及核心文件清单。
+S7 与 REG OUT 各保留独立两项缓冲。通道运算按位宽取模，溢出回绕不报错。
 输出缓存把本拍接受的最后一个包纳入完成、尺寸、格式和错误判断，可同拍输出首拍。
 同一结果仍写缓存，在输出反压时保持数据与错误稳定。
 
@@ -243,9 +246,8 @@ split 的旧 64B `pkg_*` 接口在核心中 ready 恒为 1，其数据不进入�
 | --- | --- | --- |
 | split → package_out | `ctx_*`：unit_id、cbmd[3:0]、raw[1023:0] | 建立顺序；raw 仅原始模式有效 |
 | split → dic_dec | 顶层名 `req_*`：unit_id、pkg_id、cbmd[3:0]、region[767:0]、available_bytes[6:0]、final | 流式区域快照；字节数表示区域内已有效的字节数 |
-| channel_split → delta_cal | `a_*`：unit_id、pkg_id、fmt[3:0]、decor、anchors[3:0][31:0]、deltas[511:0]、size_bytes[6:0]、error | 完整解析结果或最终错误结果 |
-| delta_cal → correlation | `b_*`：编号/格式/decor、planes[511:0]、size_bytes[6:0]、error | 加锚点后的通道平面 |
-| correlation → reconstruct_pixel | `c_*`，字段同 `b_*` | 颜色恢复后的平面；当前是组合连接 |
+| channel_split → delta_cal | `a_*`：unit_id、pkg_id、fmt[3:0]、decor、samples[511:0]（含锚点，按像素位序）、size_bytes[6:0]、error | 完整解析结果或最终错误结果 |
+| delta_cal → reconstruct_pixel | `b_*` 含编号、格式、pixels[511:0]、size_bytes[6:0]、error | S7 已完成像素恢复，进入独立 REG OUT |
 | dic_dec → package_out | `result_*`：unit_id、pkg_id、fmt[3:0]、raw[511:0]、size_bytes[6:0]、error | 恢复的半个 unit |
 | split → clear_recon | `clear_req_*`：unit_id、index[3:0] | 选择 0～9 号模板 |
 | clear_recon → package_out | `clear_rsp_*`：unit_id、raw[1023:0] | 16B 模板重复八次的结果 |
@@ -302,8 +304,8 @@ split 的旧 64B `pkg_*` 接口在核心中 ready 恒为 1，其数据不进入�
 | T5 | — | 64B 提取；96B 定位组窗口；pkg1 计算组长 |
 | T6 | — | 96B 提取；pkg1 定位组窗口；pkg0 可能已进入差分累加 |
 | T7 | — | pkg1 解析结果寄存；pkg0 后级继续运行 |
-| T8～T11 | — | pkg1 距离1、2、4、8累加；pkg0 并行恢复，最晚T12写缓存 |
-| T12 | — | pkg1 加锚点、颜色恢复、像素重排后寄存 |
+| T8～T11 | — | pkg1 距离 1、2、4 累加及 S7 运算；pkg0 并行恢复，最晚T12写缓存 |
+| T12 | — | pkg1 进入独立 REG OUT |
 | T13 | — | pkg1 写缓存并同拍输出首拍 |
 | T14～T16 | — | 输出其余三拍，T16 retire 释放下游编号；同编号新 context 最早 T17 交付 |
 
@@ -319,7 +321,7 @@ Clear 开头随后接 64B/20B DIC 的测试默认全开有六拍、全关有三�
 若验收条件是首拍输出后任意模式切换都不得出现空拍，则当前实现尚未完成这一目标。
 
 需要真实 TSMC7 库进一步检查的路径包括：各段动态字段提取 mux、索引/位置计算、
-各级前缀加法、加锚点到颜色恢复/像素重排、最后一个包到输出的转发校验，以及保留的组合旁路/fork/输出校验中的ready路径。
+各级预测源选择与分段加法、S7 颜色操作数路由、最后一个包到输出的转发校验，以及保留的组合旁路/fork/输出校验中的ready路径。
 注册传输边界的ready链由两项缓冲切断；关闭的可选边界仍组合传递ready。
 现有 [加法树比较](../synthesis/adder_tree_compare/README.md) 仅为 Nangate45 的固定格式
 算术实验，未包含上述完整控制和数据通路，不能用于 TSMC7 整机通过/失败结论。
@@ -428,6 +430,7 @@ Clear 模板不一致、直接调用 Clear 子模块时索引大于9、内部非
 bash tests/run_uddc.sh
 UDDC_PARSE_OFFSET_REG=0 UDDC_PARSE_INDEX_REG=0 UDDC_PARSE_LAYOUT_REG=0 bash tests/run_uddc.sh
 bash tests/run_uddc_parser.sh
+bash tests/run_uddc_simd.sh
 bash tests/run_udc_stream.sh
 python3 tests/check_rtl_style.py
 ```
@@ -447,7 +450,8 @@ python3 tests/check_rtl_style.py
 | UDC 编码比对 | 4 slot，512 个混合 unit，与 b732757 比较 | 数据、模式、顺序、反压、tag/slot 重用 |
 | UDC 连续输入 | 同一4 slot 模型，18组×128 unit | T9/T7 首拍，每组512拍输入无停顿，T511 接收最后一拍 |
 | UDDC 核心全开/全关 | 4 slot，每种配置2606 unit | 上述延迟、连续 DIC、错误输出、顺序与稳定性；输出停顿256拍时预取8个完整原始unit |
-| UDDC 解析器八组合 | 每种3676快照，参考66e10f3解析器 | 载荷、错误、去重、final清理、tag重用、独立反压 |
+| UDDC 解析器八组合 | 每种4192快照，参考66e10f3解析器 | 载荷、错误、去重、final清理、tag重用、独立反压 |
+| 分段加法与 S4～S7 | 256 种掩码共 16384 次加法，3584 个全位宽包 | 逐位进位、锚点、预测源、颜色恢复和四级流水延迟 |
 | slot/请求调度 | 独立模块，6组生命周期场景 | 首拍启动、连续前缀、最终请求切包、反压稳定性、三代输入复用、live编号阻塞及旧retire隔离 |
 | 中途复位 | 编码12种、解码9种场景 | 丢弃在途数据，复位后新 unit 数据/帧正确，无多余输出 |
 

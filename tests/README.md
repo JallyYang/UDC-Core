@@ -33,6 +33,9 @@ UDDC_PARSE_OFFSET_REG=0 UDDC_PARSE_INDEX_REG=0 UDDC_PARSE_LAYOUT_REG=0 \
 
 # 独立解析器八种寄存组合
 bash tests/run_uddc_parser.sh
+
+# 分段进位与四级预测、颜色恢复
+bash tests/run_uddc_simd.sh
 ```
 
 `UDDC_PARSE_OFFSET_REG`、`UDDC_PARSE_INDEX_REG`、`UDDC_PARSE_LAYOUT_REG`
@@ -45,7 +48,7 @@ bash tests/run_uddc_parser.sh
 
 `UDDC_TEST_BUILD_DIR` 可复用构建目录，`UDDC_TEST_JOBS` 控制并行数（默认4）。
 核心默认参数为8 slot，回归默认使用4 slot；可设 `UDDC_TEST_SLOTS=8` 验证另一配置。
-`UDDC_PARSER_BUILD_DIR` 指定八组合测试的构建目录。
+`UDDC_PARSER_BUILD_DIR` 指定八组合测试的构建目录，`UDDC_SIMD_BUILD_DIR` 指定分段加法测试的构建目录。
 
 `uddc_generate.py` 生成908个确定性 unit，覆盖全部14种格式、全部CBMD模式、
 符号差分、颜色恢复、保留位错误及两种包方向的 >64B 包。
@@ -71,11 +74,13 @@ bash tests/run_uddc_parser.sh
 每份快照独立解析。数据不足的非最终快照直接消费，成功结果或最终错误按
 `{unit_id,pkg_id}` 去重。即使提前成功，也要提交最终快照清理状态。
 
-`uddc_parser_compare.cpp` 对八种寄存组合分别比较3676份快照，以提交 `66e10f3`
+`uddc_parser_compare.cpp` 对八种寄存组合分别比较4192份快照，以提交 `66e10f3`
 的解析器为逐快照参考，再用测试端的去重模型确定应输出的结果。
 检查字段、尺寸、tag、最终错误、重复成功抑制、final清理、tag重用、输入空拍及各配置
 独立的随机输出反压。八种寄存组合均检查重复前缀抑制。
-两种包方向都与参考逐快照比对，覆盖固定包头、局部索引和锚点窗口，以及按格式接线的通道平面。定向格式8快照覆盖两种方向、96bit跨四字窗口、零组长与72bit单尾组；格式11另检查非法窄通道索引。
+两种包方向都与参考逐快照比对，覆盖固定包头、局部索引和锚点窗口，以及按像素排列的锚点和差分。测试端将独立参考输出的锚点、平面差分重新交织后逐位比较。定向格式8快照覆盖两种方向、96bit跨四字窗口、零组长与72bit单尾组。
+格式9用两种包方向检查各通道内不等长的 3/3/2 组及物理窗口映射，格式14检查仅七个有效组时的双向定位。
+格式 11 在两个包方向各遍历 256 种 C3 有效索引组合，另检查非法窄通道索引。
 参考源码由 `uddc_parser_reference.py` 提取到构建目录，需本地保留该提交历史。
 
 `uddc_dispatch.cpp` 还检查输入转发、首拍 context 旁路和请求停顿稳定性。
@@ -103,8 +108,11 @@ bash tests/run_uddc_parser.sh
 | 最终坏头，1 unit | T13/T16 | T10/T13 | 两配置均0 |
 | Clear开头后接DIC，128 unit | T4/T7（Clear） | T4/T7（Clear） | 全开6，全关3 |
 
-四级差分累加分别计算距离1、2、4、8；解析器在 OFFSET 前计算组长，在 LAYOUT 前对八个组长求前缀和。核心中颜色恢复为组合模式，像素重排由一个输出寄存器捕获。
-独立 `uddc_correlation` 的默认输出寄存选项仍为1。
+`run_uddc_simd.sh` 用独立的逐位进位模型检查所有 256 种进位控制，每种 64 次加法。
+它还在不受压缩包容量限制的情况下连续输入 3584 个向量，覆盖 14 种格式、两种 decor 设置、
+全一、回绕、符号位和随机输入。Python 模型逐样本预测后才恢复颜色。RTL 在 S7 选择距离 8 累加、
+颜色恢复或透传。单元测试检查四级延迟，独立 REG OUT 的时序和反压由整机回归覆盖。
+独立 `uddc_correlation` 保留平面接口，不在当前核心路径中。
 
 `uddc_output_forward.cpp` 检查两种包到达顺序、最后包同拍转发首拍、停顿后由缓存保持、
 错误包、格式不一致、非法尺寸和最终编号退休。最后一个包不需要先写缓存再等一拍输出。

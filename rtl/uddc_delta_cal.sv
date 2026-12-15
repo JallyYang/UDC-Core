@@ -11,8 +11,7 @@ module uddc_delta_cal
         input logic s_pkg_id,
         input logic [3:0] s_fmt,
         input logic s_decor,
-        input logic [3:0][31:0] s_anchors,
-        input logic [511:0] s_deltas,
+        input logic [511:0] s_samples,
         input logic [6:0] s_size_bytes,
         input logic s_error,
         output logic m_valid,
@@ -20,8 +19,7 @@ module uddc_delta_cal
         output logic [UNIT_ID_W - 1:0] m_unit_id,
         output logic m_pkg_id,
         output logic [3:0] m_fmt,
-        output logic m_decor,
-        output logic [511:0] m_planes,
+        output logic [511:0] m_pixels,
         output logic [6:0] m_size_bytes,
         output logic m_error
     );
@@ -80,24 +78,6 @@ module uddc_delta_cal
         {7'd0, 7'd5, 7'd5, 7'd6},  // Format E
         {7'd0, 7'd0, 7'd0, 7'd0}};  // Format F
 
-    localparam logic [3:0][8:0] PLANE_BASE [0:15] = '{
-        {9'd0, 9'd0, 9'd0, 9'd0},  // Format 0
-        {9'd0, 9'd0, 9'd0, 9'd0},  // Format 1
-        {9'd0, 9'd0, 9'd0, 9'd0},  // Format 2
-        {9'd0, 9'd0, 9'd0, 9'd0},  // Format 3
-        {9'd384, 9'd256, 9'd128, 9'd0},  // Format 4
-        {9'd384, 9'd256, 9'd128, 9'd0},  // Format 5
-        {9'd0, 9'd0, 9'd256, 9'd0},  // Format 6
-        {9'd0, 9'd0, 9'd256, 9'd0},  // Format 7
-        {9'd0, 9'd0, 9'd384, 9'd0},  // Format 8
-        {9'd0, 9'd352, 9'd176, 9'd0},  // Format 9
-        {9'd384, 9'd256, 9'd128, 9'd0},  // Format A
-        {9'd480, 9'd320, 9'd160, 9'd0},  // Format B
-        {9'd0, 9'd0, 9'd256, 9'd0},  // Format C
-        {9'd0, 9'd320, 9'd256, 9'd0},  // Format D
-        {9'd0, 9'd352, 9'd192, 9'd0},  // Format E
-        {9'd0, 9'd0, 9'd0, 9'd0}};  // Format F
-
     localparam logic [3:0] ROW_WIDTH [0:15] = '{
         4'd1,  // Format 0
         4'd8,  // Format 1
@@ -119,7 +99,6 @@ module uddc_delta_cal
     localparam logic [31:0] PIPELINE_STAGES = 4;
     localparam logic [31:0] LAST_STAGE = PIPELINE_STAGES - 1;
     logic [511:0] stage_sums [0:LAST_STAGE];
-    logic [3:0][31:0] stage_anchors [0:LAST_STAGE];
     logic [3:0] stage_format_id [0:LAST_STAGE];
     logic [UNIT_ID_W-1:0] stage_unit_id [0:LAST_STAGE];
     logic stage_package_id [0:LAST_STAGE];
@@ -134,33 +113,15 @@ module uddc_delta_cal
     assign m_unit_id = stage_unit_id[LAST_STAGE];
     assign m_pkg_id = stage_package_id[LAST_STAGE];
     assign m_fmt = stage_format_id[LAST_STAGE];
-    assign m_decor = stage_decor[LAST_STAGE];
     assign m_size_bytes = stage_size_bytes[LAST_STAGE];
     assign m_error = stage_error[LAST_STAGE];
-    logic [511:0] anchored_by_format [0:15];
-    assign m_planes = m_error ? '0 : anchored_by_format[m_fmt];
-    generate
-        for (genvar fmt = 0; fmt < 16; fmt++) begin : anchor_format
-            if (CHANNELS[fmt] == 0) begin : reserved_format
-                assign anchored_by_format[fmt] = '0;
-            end
-            for (genvar c = 0; c < CHANNELS[fmt]; c++) begin : channel
-                localparam logic [5:0] WIDTH = SAMPLE_WIDTH[fmt][c];
-                for (genvar k = 0; k < SAMPLES[fmt][c]; k++) begin : sample
-                    localparam logic [8:0] POS = PLANE_BASE[fmt][c] + 9'(k)*9'(WIDTH);
-                    assign anchored_by_format[fmt][POS +: WIDTH] =
-                        stage_sums[LAST_STAGE][POS +: WIDTH] + stage_anchors[LAST_STAGE][c][WIDTH-1:0];
-                end
-            end
-        end
-    endgenerate
+    assign m_pixels = stage_sums[LAST_STAGE];
 
     // The first register performs distance-1 accumulation directly. There is
-    // no separate register that only copies input deltas before computation.
+    // no separate register that only copies packed samples before computation.
     generate
         for (genvar stage_index = 0; stage_index < PIPELINE_STAGES; stage_index++) begin : prefix_stage
             logic [511:0] next_sums;
-            logic [3:0][31:0] next_anchors;
             logic [3:0] next_format_id;
             logic [UNIT_ID_W-1:0] next_unit_id;
             logic next_package_id;
@@ -171,8 +132,7 @@ module uddc_delta_cal
             logic [511:0] input_sums;
             if (stage_index == 0) begin : first_stage
                 assign input_valid = s_valid;
-                assign input_sums = s_deltas;
-                assign next_anchors = s_error ? '0 : s_anchors;
+                assign input_sums = s_samples;
                 assign next_format_id = s_error ? '0 : s_fmt;
                 assign next_unit_id = s_unit_id;
                 assign next_package_id = s_pkg_id;
@@ -182,7 +142,6 @@ module uddc_delta_cal
             end else begin : following_stage
                 assign input_valid = stage_valid[stage_index-1];
                 assign input_sums = stage_sums[stage_index-1];
-                assign next_anchors = stage_anchors[stage_index-1];
                 assign next_format_id = stage_format_id[stage_index-1];
                 assign next_unit_id = stage_unit_id[stage_index-1];
                 assign next_package_id = stage_package_id[stage_index-1];
@@ -191,26 +150,73 @@ module uddc_delta_cal
                 assign next_size_bytes = stage_size_bytes[stage_index-1];
             end
             localparam logic [6:0] DISTANCE = 7'd1 << stage_index;
-            logic [511:0] sums_by_format [0:15];
-            assign next_sums = next_error ? '0 : sums_by_format[next_format_id];
+            logic [511:0] operand_by_format [0:15];
+            logic [511:0] operand_b;
+            logic [511:0] packed_sum;
+            assign operand_b = operand_by_format[next_format_id];
+            assign next_sums = next_error || next_format_id == 0 || next_format_id == 15 ? '0 : packed_sum;
+
+            // Only the second operand is format-routed. The anchor already
+            // occupies sample zero and must never be added twice.
             for (genvar fmt = 0; fmt < 16; fmt++) begin : prediction_format
+                localparam logic [3:0][5:0] W = SAMPLE_WIDTH[fmt];
+                localparam logic [8:0] BASE1 = 9'(W[0]);
+                localparam logic [8:0] BASE2 = BASE1 + 9'(W[1]);
+                localparam logic [8:0] BASE3 = BASE2 + 9'(W[2]);
+                localparam logic [3:0][8:0] BASE = {BASE3,BASE2,BASE1,9'd0};
+                localparam logic [8:0] STRIDE = BASE3 + 9'(W[3]);
+                localparam logic COLOR = fmt == 4 || fmt == 5 || fmt == 9 || fmt == 10 || fmt == 11;
                 if (CHANNELS[fmt] == 0) begin : reserved_format
-                    assign sums_by_format[fmt] = '0;
+                    assign operand_by_format[fmt] = '0;
                 end
                 for (genvar c = 0; c < CHANNELS[fmt]; c++) begin : channel
-                    localparam logic [5:0] WIDTH = SAMPLE_WIDTH[fmt][c];
+                    localparam logic [5:0] WIDTH = W[c];
                     for (genvar k = 0; k < SAMPLES[fmt][c]; k++) begin : sample
-                        // Follow the predecessor chain left to column zero, then up the column.
+                        localparam logic [8:0] POS = BASE[c] + 9'(k)*STRIDE;
+                        // Follow the predecessor chain left, then up. Format 14
+                        // has row width one, so each step moves one sample.
                         localparam logic [6:0] COLUMN = 7'(k) & (7'(ROW_WIDTH[fmt])-7'd1);
-                        localparam logic [6:0] DEPTH = fmt == 14 || DISTANCE <= COLUMN ?
+                        localparam logic [6:0] DEPTH = DISTANCE <= COLUMN ?
                             DISTANCE : COLUMN + (DISTANCE-COLUMN)*7'(ROW_WIDTH[fmt]);
-                        localparam logic [6:0] PARENT = 7'(k) < DEPTH ? '0 : 7'(k)-DEPTH;
-                        localparam logic [8:0] POS = PLANE_BASE[fmt][c] + 9'(k)*9'(WIDTH);
-                        localparam logic [8:0] SRC = PLANE_BASE[fmt][c] + 9'(PARENT)*9'(WIDTH);
-                        assign sums_by_format[fmt][POS +: WIDTH] =
-                            input_sums[POS +: WIDTH] + input_sums[SRC +: WIDTH];
+                        if (k >= DEPTH) begin : add_parent
+                            localparam logic [8:0] SRC = BASE[c] + (9'(k)-9'(DEPTH))*STRIDE;
+                            assign operand_by_format[fmt][POS +: WIDTH] = input_sums[SRC +: WIDTH];
+                        end else if (stage_index == LAST_STAGE && COLOR && (c == 0 || c == 2)) begin : restore_color
+                            // All color formats finish prediction by S6. For
+                            // format 9 C2 use the upper ten of eleven green bits.
+                            localparam logic [8:0] GREEN = BASE1 + 9'(k)*STRIDE +
+                                ((fmt == 9 && c == 2) ? 9'd1 : 9'd0);
+                            assign operand_by_format[fmt][POS +: WIDTH] =
+                                next_decor ? input_sums[GREEN +: WIDTH] : '0;
+                        end else begin : bypass
+                            assign operand_by_format[fmt][POS +: WIDTH] = '0;
+                        end
                     end
                 end
+            end
+
+            // Bits 0..7 pass the carries into bits 8,10,11,16,20,22,24,30.
+            // Format 13 alternates one 32-bit channel and an 8+24 word.
+            for (genvar word_id = 0; word_id < 16; word_id++) begin : word_add
+                localparam logic [8:0] START = 9'(word_id*32);
+                logic [7:0] carry_enable;
+                always_comb begin
+                    case (next_format_id)
+                        4'd1, 4'd6, 4'd10: carry_enable = 8'hb6; // 8+8+8+8
+                        4'd2, 4'd4, 4'd7:  carry_enable = 8'hf7; // 16+16
+                        4'd8:  carry_enable = 8'hbf; // 24+8
+                        4'd9:  carry_enable = 8'hdb; // 11+11+10
+                        4'd11: carry_enable = 8'h6d; // 10+10+10+2
+                        4'd13: carry_enable = word_id % 2 == 0 ? 8'hff : 8'hfe;
+                        default: carry_enable = 8'hff; // 32
+                    endcase
+                end
+                uddc_simd_add32 u_add (
+                    .a(input_sums[START +: 32]),
+                    .b(operand_b[START +: 32]),
+                    .carry_enable(carry_enable),
+                    .sum(packed_sum[START +: 32])
+                );
             end
             logic output_ready;
             if (stage_index == LAST_STAGE) begin : last_ready
@@ -219,12 +225,12 @@ module uddc_delta_cal
                 assign output_ready = stage_ready[stage_index+1];
             end
             // Payload order (MSB to LSB) follows the named port concatenations.
-            de_rs_reg #(.NORST(1), .PLD_W(512+128+4+UNIT_ID_W+1+1+1+7)) u_slice (
+            de_rs_reg #(.NORST(1), .PLD_W(512+4+UNIT_ID_W+1+1+1+7)) u_slice (
                 .aclk_i(clk), .aresetn_i(rst_n),
                 .valid_i(input_valid), .ready_o(stage_ready[stage_index]),
                 .ready_i(output_ready), .valid_o(stage_valid[stage_index]),
-                .payload_i({next_sums, next_anchors, next_format_id, next_unit_id, next_package_id, next_decor, next_error, next_size_bytes}),
-                .payload_o({stage_sums[stage_index], stage_anchors[stage_index], stage_format_id[stage_index], stage_unit_id[stage_index], stage_package_id[stage_index], stage_decor[stage_index], stage_error[stage_index], stage_size_bytes[stage_index]})
+                .payload_i({next_sums, next_format_id, next_unit_id, next_package_id, next_decor, next_error, next_size_bytes}),
+                .payload_o({stage_sums[stage_index], stage_format_id[stage_index], stage_unit_id[stage_index], stage_package_id[stage_index], stage_decor[stage_index], stage_error[stage_index], stage_size_bytes[stage_index]})
             );
 
         end

@@ -14,8 +14,8 @@ rtl/uddc_dec_split.sv
 rtl/uddc_clear_recon.sv
 rtl/uddc_parse_stage.sv
 rtl/uddc_channel_split.sv
+rtl/uddc_simd_add32.sv
 rtl/uddc_delta_cal.sv
-rtl/uddc_correlation.sv
 rtl/uddc_reconstruct_pixel.sv
 rtl/uddc_dic_dec.sv
 rtl/uddc_package_out.sv

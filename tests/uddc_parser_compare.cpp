@@ -12,15 +12,12 @@ struct Request {
     int mode, package, available, final, id;
 };
 struct Result {
-    std::array<uint32_t,4> anchors{};
-    std::array<uint32_t,16> deltas{};
+    std::array<uint32_t,16> samples{};
     int format, decor, size, error, id, package;
     bool operator==(const Result&) const = default;
 };
-// Format 8: paired 24-bit channel, global 8-bit channel. The first
-// group uses 96 bits, two middle groups are empty, and the last uses
-// 72 bits (three samples). Place the same fields at either package edge.
-static Request wide_window_request(bool reverse) {
+// Write each field at the selected edge, keeping its internal bit order.
+static Request layout_request(bool reverse, unsigned format, unsigned pattern = 0) {
     Request request{};
     request.mode = 5;
     request.package = reverse;
@@ -40,8 +37,43 @@ static Request wide_window_request(bool reverse) {
         field(length, [=](unsigned bit) { return (bits >> bit) & 1u; });
     };
     value(0, 2);
-    value(8, 4);
+    value(format, 4);
     value(0, 1);
+    if (format == 11) {
+        // C0..C2 have zero global widths. C3 uses eight 3-bit pair codes.
+        for (unsigned c = 0; c < 4; ++c) value(c == 3, 1);
+        value(0, 9);
+        unsigned codes = 0;
+        unsigned length = 0;
+        for (unsigned p = 0; p < 8; ++p) {
+            if ((pattern >> p) & 1u) {
+                codes |= 1u << (3*p);
+                length += p == 7 ? 2 : 4;
+            }
+        }
+        value(codes, 24);
+        for (unsigned c = 0; c < 3; ++c) value(0x3feu - c, 10);
+        value(3, 2);
+        value(0xb61e39ca, length);
+        return request;
+    }
+    if (format == 9 || format == 14) {
+        // Global widths 2, 3, 4. Format 9 has 3/3/2 groups with different
+        // lengths within each channel. Format 14 leaves window 7 unused.
+        value(0, 3);
+        for (unsigned c = 0; c < 3; ++c) value(c + 1, format == 9 ? 3 : 5);
+        for (unsigned c = 0; c < 3; ++c)
+            value(0x12345678u + c, format == 9 ? (c == 2 ? 10 : 11) : 32);
+        for (unsigned c = 0; c < 3; ++c) {
+            unsigned count = format == 9 ? 15 : (c == 0 ? 5 : 4);
+            field(count * (c + 2), [c](unsigned bit) {
+                return ((bit * 13 + bit / 7 + c * 5) % 19) < 9;
+            });
+        }
+        return request;
+    }
+    // Format 8: paired 24-bit channel with a 96-bit group, empty groups
+    // and a 72-bit tail, followed by a global 8-bit channel.
     value(1, 1);
     value(0, 1);
     value(0xff0000ff, 32); // widths 24,24,0,0,0,0,24,24
@@ -71,8 +103,14 @@ int main(int argc,char **argv) {
         }
         unit_id++;
     }
-    requests.push_back(wide_window_request(false));
-    requests.push_back(wide_window_request(true));
+    for (unsigned format : {8u, 9u, 14u}) {
+        requests.push_back(layout_request(false, format));
+        requests.push_back(layout_request(true, format));
+    }
+    for (unsigned pattern = 0; pattern < 256; ++pattern) {
+        requests.push_back(layout_request(false, 11, pattern));
+        requests.push_back(layout_request(true, 11, pattern));
+    }
     // Global index 7 is illegal for format 11's 2-bit fourth channel.
     Request bad_index{};
     bad_index.mode = 1;
@@ -97,8 +135,7 @@ int main(int argc,char **argv) {
         d.clk=0;drive(r);d.reference_valid=1;d.eval();expected_done.push_back(d.reference_done);
         d.clk=1;d.eval();Result value{};
         value.format=d.reference_fmt;value.decor=d.reference_decor;value.size=d.reference_size;value.error=d.reference_error;value.id=r.id;value.package=r.package;
-        for(int j=0;j<4;j++)value.anchors[j]=d.reference_anchors[j];
-        for(int j=0;j<16;j++)value.deltas[j]=d.reference_deltas[j];
+        for(int j=0;j<16;j++)value.samples[j]=d.reference_samples[j];
         expected_result.push_back(value);
     }
     d.reference_valid=0;
@@ -110,8 +147,7 @@ int main(int argc,char **argv) {
     auto read_result=[&](int i){
         Result value{};value.format=(d.m_fmt>>(i*4))&15;value.decor=(d.m_decor>>i)&1;
         value.size=(d.m_size>>(i*7))&127;value.error=(d.m_error>>i)&1;value.id=(d.m_unit_id>>(i*4))&15;value.package=(d.m_pkg_id>>i)&1;
-        for(int j=0;j<4;j++)value.anchors[j]=d.m_anchors[i*4+j];
-        for(int j=0;j<16;j++)value.deltas[j]=d.m_deltas[i*16+j];
+        for(int j=0;j<16;j++)value.samples[j]=d.m_samples[i*16+j];
         return value;
     };
     size_t next=0;
@@ -154,8 +190,7 @@ int main(int argc,char **argv) {
                              <<" unit "<<value.id<<"/"<<expected.id
                              <<" pkg "<<value.package<<"/"<<expected.package
                              <<" decor "<<value.decor<<"/"<<expected.decor
-                             <<" anchors_equal "<<(value.anchors==expected.anchors)
-                             <<" deltas_equal "<<(value.deltas==expected.deltas)<<"\n";
+                             <<" samples_equal "<<(value.samples==expected.samples)<<"\n";
                     return 1;
                 }
                 outputs[i].pop_front();

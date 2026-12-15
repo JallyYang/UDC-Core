@@ -30,7 +30,8 @@ Clear 命中也等待已启动的两个 DIC 包处理完成。
 端口、解析细节及反压见 [channel_split 模块详解](docs/UDDC_CHANNEL_SPLIT.md)。
 
 级间握手打拍统一使用 [de_rs_reg](docs/DE_RS_REG.md)：两项缓冲、最小一拍延迟，
-上游ready仅由本地占用决定。三个可选解析边界和颜色恢复的组合配置仍可旁路。
+上游ready仅由本地占用决定。三个解析边界仍可独立旁路。
+S3 按最终像素位序打包锚点与差分，S4～S7 复用分段加法器。S7 兼做颜色恢复，保留独立 REG OUT。
 
 复位约定：上下游及所有子模块共用 `rst_n`，复位期间不进行有效传输。
 组合逻辑不直接使用复位信号屏蔽 ready/valid；复位期间即使信号为高也不计为握手。
@@ -48,6 +49,7 @@ bash tests/run_udc_legacy.sh
 bash tests/run_uddc.sh
 bash tests/run_udc_stream.sh
 bash tests/run_uddc_parser.sh
+bash tests/run_uddc_simd.sh
 ```
 
 回归覆盖与逐拍性能条件见 [tests/README.md](tests/README.md)，

@@ -32,8 +32,7 @@ module uddc_channel_split
         output logic m_pkg_id,
         output logic [3:0] m_fmt,
         output logic m_decor,
-        output logic [3:0][31:0] m_anchors,
-        output logic [511:0] m_deltas,
+        output logic [511:0] m_samples,
         output logic [6:0] m_size_bytes,
         output logic m_error
     );
@@ -182,7 +181,7 @@ module uddc_channel_split
     logic [3:0] parsed_format_id;
     logic parsed_decor;
     logic [3:0][31:0] parsed_anchors;
-    logic [511:0] parsed_deltas;
+    logic [511:0] parsed_samples;
     logic [6:0] parsed_size_bytes;
     logic parsed_error;
     logic index_valid;
@@ -210,15 +209,19 @@ module uddc_channel_split
     logic [9:0] layout_used_bits;
     logic [191:0] layout_edge;
     logic [3:0][5:0] layout_sample_widths;
-    logic [15:0][7:0][6:0] logical_lengths;
+    logic [15:0][7:0][6:0] scan_lengths;
     logic [8:0][9:0] group_prefix;
+    logic [9:0] reverse_base;
+    logic [7:0][9:0] forward_start;
+    logic [7:0][9:0] reverse_start;
     logic [7:0][9:0] length_scan [0:3];
     logic [15:0][7:0][9:0] window_addresses;
     logic [7:0][7:0][1:0][31:0] expanded_pairs;
     logic [1:0][7:0][7:0][5:0] window_pair_width;
-    logic [1:0][7:0][7:0] window_single;
+    logic [7:0][3:0] length_single;
+    logic [7:0] narrow_nonzero;
     logic bad_index;
-    logic [15:0][511:0] format_deltas;
+    logic [15:0][511:0] format_samples;
 
     // Decode the occupied region and read the fixed header slices.
     assign header_unit_id = s_unit_id;
@@ -367,7 +370,7 @@ module uddc_channel_split
             logic [3:0][31:0][5:0] widths;
             logic [3:0][31:0] invalid;
             logic [7:0][7:0][5:0] routed_widths [0:15];
-            logic [7:0][7:0] routed_single [0:15];
+            logic [7:0][3:0] routed_single [0:15];
 
             if (pass == 0) begin : for_lengths
                 assign fmt = index_format_id;
@@ -412,6 +415,10 @@ module uddc_channel_split
                         assign width = code == 0 ? 6'd0 :
                             (code == terminal ? sample_width : 6'(code) + 6'd1);
                         assign widths[channel][pair_id] = width;
+                        if (pass == 0 && channel == 3 && pair_id < 8) begin : narrow_code
+                            // Both global and pair strategies have already selected code.
+                            assign narrow_nonzero[pair_id] = code == 5'd1;
+                        end
                         assign invalid[channel][pair_id] = pair_id < (FORMAT_SAMPLE_COUNTS[fmt][channel] >> 1) &&
                             (width > sample_width || (code == terminal && sample_width <= 6'(terminal)));
                     end else begin : unused
@@ -428,18 +435,21 @@ module uddc_channel_split
                 localparam logic [5:0] FIRST2 = FIRST1 + 6'(COUNTS[1] >> 1);
                 localparam logic [5:0] FIRST3 = FIRST2 + 6'(COUNTS[2] >> 1);
                 localparam logic [3:0][5:0] CHANNEL_FIRST = {FIRST3,FIRST2,FIRST1,6'd0};
-                localparam logic [9:0] BASE1 = 10'(COUNTS[0]) * 10'(WIDTHS[0]);
-                localparam logic [9:0] BASE2 = BASE1 + 10'(COUNTS[1]) * 10'(WIDTHS[1]);
-                localparam logic [9:0] BASE3 = BASE2 + 10'(COUNTS[2]) * 10'(WIDTHS[2]);
-                localparam logic [3:0][9:0] BASE = {BASE3,BASE2,BASE1,10'd0};
-                if (pass == 1) begin : plane_roots
+                // Pack directly in raw pixel order, including format 14's final C0.
+                localparam logic [8:0] BASE1 = 9'(WIDTHS[0]);
+                localparam logic [8:0] BASE2 = BASE1 + 9'(WIDTHS[1]);
+                localparam logic [8:0] BASE3 = BASE2 + 9'(WIDTHS[2]);
+                localparam logic [3:0][8:0] BASE = {BASE3,BASE2,BASE1,9'd0};
+                localparam logic [8:0] STRIDE = BASE3 + 9'(WIDTHS[3]);
+                if (pass == 1) begin : pixel_roots
                     for (genvar c = 0; c < 4; c++) begin : anchor_slot
                         if (WIDTHS[c] != 0) begin : used_plane
-                            assign format_deltas[fmt_id][9'(BASE[c]) +: WIDTHS[c]] = '0;
+                            assign format_samples[fmt_id][BASE[c] +: WIDTHS[c]] =
+                                parsed_anchors[c][WIDTHS[c]-1:0];
                         end
                     end
                     if (fmt_id == 0 || fmt_id == 15) begin : invalid_format
-                        assign format_deltas[fmt_id] = '0;
+                        assign format_samples[fmt_id] = '0;
                     end
                 end
 
@@ -452,28 +462,28 @@ module uddc_channel_split
                     localparam logic [5:0] CHANNEL_END = CHANNEL_FIRST[C] + 6'(COUNTS[C] >> 1);
 
                     if (pass == 0) begin : route_length
-                        assign logical_lengths[fmt_id][g] = offset_group_length[SLOT];
                         if (FIRST == LIMIT) begin : unused_window
+                            assign scan_lengths[fmt_id][g] = '0;
                             assign window_addresses[fmt_id][SLOT] = '0;
                         end
                         else begin : address
-                            // Boundaries are constant group numbers. The reverse package
-                            // reverses channel fields, preserving order inside each field.
-                            logic [9:0] channel_begin;
-                            logic [9:0] channel_end;
-                            for (genvar b = 0; b < 8; b++) begin : boundary
-                                if (GROUP_PAIR_BEGIN[fmt_id][b] == CHANNEL_FIRST[C]) begin : channel_first
-                                    assign channel_begin = group_prefix[b];
-                                end
-                                if (GROUP_PAIR_BEGIN[fmt_id][b] < CHANNEL_END &&
-                                    GROUP_PAIR_BEGIN[fmt_id][b+1] == CHANNEL_END) begin : channel_limit
-                                    assign channel_end = group_prefix[b+1];
+                            // Find the inclusive channel bounds at elaboration. Mirroring
+                            // twice restores the original physical window assignment.
+                            for (genvar lo = 0; lo <= g; lo++) begin : lower_bound
+                                if (GROUP_PAIR_BEGIN[fmt_id][lo] == CHANNEL_FIRST[C]) begin : channel_first
+                                    for (genvar hi = g; hi < 8; hi++) begin : upper_bound
+                                        if (GROUP_PAIR_BEGIN[fmt_id][hi] < CHANNEL_END &&
+                                            GROUP_PAIR_BEGIN[fmt_id][hi+1] == CHANNEL_END) begin : channel_last
+                                            localparam logic [2:0] MIRROR = 3'(lo + hi - g);
+                                            localparam logic [2:0] REVERSE_SLOT = GROUP_WINDOW[fmt_id][MIRROR];
+                                            assign scan_lengths[fmt_id][g] = offset_package_id ?
+                                                offset_group_length[REVERSE_SLOT] : offset_group_length[SLOT];
+                                            assign window_addresses[fmt_id][SLOT] = offset_package_id ?
+                                                reverse_start[MIRROR] : forward_start[g];
+                                        end
+                                    end
                                 end
                             end
-                            assign window_addresses[fmt_id][SLOT] = offset_package_id ?
-                                (offset_region_bits - 10'(anchors_end) - channel_end) +
-                                    (group_prefix[g] - channel_begin) :
-                                10'(anchors_end) + group_prefix[g];
                         end
                     end
 
@@ -483,31 +493,39 @@ module uddc_channel_split
                             localparam logic [6:0] SAMPLE = 7'd1 + 7'(PAIR_ID)*7'd2;
                             localparam logic SINGLE = SAMPLE+1 == COUNTS[C];
                             assign routed_widths[fmt_id][SLOT][p] = widths[C][PAIR_ID];
-                            assign routed_single[fmt_id][SLOT][p] = SINGLE;
+                            if (pass == 0 && p < 4) begin : length_lane
+                                assign routed_single[fmt_id][SLOT][p] = SINGLE;
+                            end
                             if (pass == 1) begin : unpack_pair
-                                localparam logic [9:0] POS = BASE[C] + 10'(SAMPLE)*10'(W);
-                                assign format_deltas[fmt_id][9'(POS) +: W] = expanded_pairs[SLOT][p][0][W-1:0];
+                                localparam logic [8:0] POS = BASE[C] + 9'(SAMPLE)*STRIDE;
+                                assign format_samples[fmt_id][POS +: W] = expanded_pairs[SLOT][p][0][W-1:0];
                                 if (!SINGLE) begin : second_member
-                                    assign format_deltas[fmt_id][9'(POS)+9'(W) +: W] = expanded_pairs[SLOT][p][1][W-1:0];
+                                    assign format_samples[fmt_id][POS+STRIDE +: W] = expanded_pairs[SLOT][p][1][W-1:0];
                                 end
                             end
                         end else begin : inactive
                             assign routed_widths[fmt_id][SLOT][p] = '0;
-                            assign routed_single[fmt_id][SLOT][p] = 1'b0;
+                            if (pass == 0 && p < 4) begin : length_lane
+                                assign routed_single[fmt_id][SLOT][p] = 1'b0;
+                            end
                         end
                     end
                 end
             end
             assign window_pair_width[pass] = routed_widths[fmt];
-            assign window_single[pass] = routed_single[fmt];
+            if (pass == 0) begin : length_flags
+                assign length_single = routed_single[fmt];
+            end
         end
     endgenerate
 
-    // Exclusive prefix over eight logical group lengths (three adder levels).
+    // Scan from the package edge. pkg1 visits groups within each channel
+    // in reverse order, so its low address includes the current length.
+    assign reverse_base = offset_region_bits - 10'(anchors_end);
     assign group_prefix[0] = '0;
     generate
         for (genvar g = 0; g < 8; g++) begin : group_scan
-            assign length_scan[0][g] = 10'(logical_lengths[offset_format_id][g]);
+            assign length_scan[0][g] = 10'(scan_lengths[offset_format_id][g]);
             for (genvar level = 0; level < 3; level++) begin : level_sum
                 if (g >= (1 << level)) begin : add_prior_group
                     assign length_scan[level+1][g] = length_scan[level][g] + length_scan[level][g-(1<<level)];
@@ -517,6 +535,8 @@ module uddc_channel_split
                 end
             end
             assign group_prefix[g+1] = length_scan[3][g];
+            assign forward_start[g] = 10'(anchors_end) + group_prefix[g];
+            assign reverse_start[g] = reverse_base - group_prefix[g+1];
         end
     endgenerate
 
@@ -535,47 +555,72 @@ module uddc_channel_split
             assign address = layout_window_start[slot];
             assign aligned = BITS'(candidates[address[9:5]] >> address[4:0]);
 
-            for (genvar pass = 0; pass < 2; pass++) begin : local_scan
-                logic [7:0][6:0] sums [0:3];
-                for (genvar p = 0; p < 8; p++) begin : pair_lane
-                    logic [5:0] width;
-                    assign width = window_pair_width[pass][slot][p];
-                    assign sums[0][p] = window_single[pass][slot][p] ? 7'(width) : {width,1'b0};
-                    for (genvar level = 0; level < 3; level++) begin : sum_level
-                        if (p >= (1 << level)) begin : add_prior_pair
-                            assign sums[level+1][p] = sums[level][p] + sums[level][p-(1<<level)];
-                        end
-                        else begin : pass_pair
-                            assign sums[level+1][p] = sums[level][p];
-                        end
-                    end
-                    if (pass == 1 && p < WINDOW_PAIRS[slot]) begin : extract_pair
-                        logic [6:0] local_start;
-                        logic [63:0] pair_data;
-                        if (p == 0) begin : first_pair
-                            assign local_start = '0;
-                        end
-                        else begin : later_pair
-                            assign local_start = sums[3][p-1];
-                        end
-                        assign pair_data = 64'(aligned >> local_start);
-                        for (genvar member = 0; member < 2; member++) begin : signed_delta
-                            logic [31:0] bits;
-                            logic [5:0] shift;
-                            if (member == 0) begin : low_member
-                                assign bits = pair_data[31:0];
-                            end
-                            else begin : high_member
-                                assign bits = 32'(pair_data >> width);
-                            end
-                            assign shift = 6'd32-width;
-                            assign expanded_pairs[slot][p][member] = width == 0 ? '0 :
-                                $unsigned($signed(bits << shift) >>> shift);
-                        end
+            // S1: only format 11 C3 in slot 7 can exceed four pairs.
+            logic [3:0][6:0] pair_lengths;
+            logic [6:0] normal_length;
+            for (genvar p = 0; p < 4; p++) begin : length_pair
+                logic [5:0] w;
+                assign w = window_pair_width[0][slot][p];
+                assign pair_lengths[p] = length_single[slot][p] ? 7'(w) : {w,1'b0};
+            end
+            assign normal_length = (pair_lengths[0] + pair_lengths[1]) +
+                                   (pair_lengths[2] + pair_lengths[3]);
+            if (slot == 7) begin : narrow_channel
+                // Legal widths are 0 and 2. Seven full pairs weigh four bits
+                // each, the last singleton two. Invalid codes still set bad_index.
+                logic [2:0] count;
+                logic [1:0] first;
+                logic [1:0] second;
+                logic [1:0] low;
+                assign first = 2'(narrow_nonzero[0]) + 2'(narrow_nonzero[1]) + 2'(narrow_nonzero[2]);
+                assign second = 2'(narrow_nonzero[3]) + 2'(narrow_nonzero[4]) + 2'(narrow_nonzero[5]);
+                assign low = 2'(first[0]) + 2'(second[0]) + 2'(narrow_nonzero[6]);
+                assign count[0] = low[0];
+                assign count[2:1] = 2'(first[1]) + 2'(second[1]) + 2'(low[1]);
+                assign offset_next_group_length[slot] = index_format_id == 4'd11 ?
+                    {2'b00,count,narrow_nonzero[7],1'b0} : normal_length;
+            end else begin : regular_channel
+                assign offset_next_group_length[slot] = normal_length;
+            end
+
+            // S3: a singleton is always last. Every predecessor contributes
+            // twice its width, so scan half-offsets and wire the low bit to 0.
+            localparam logic [3:0] PAIRS = WINDOW_PAIRS[slot];
+            localparam logic [31:0] LEVELS = PAIRS == 8 ? 32'd3 : 32'd2;
+            logic [PAIRS-1:0][5:0] width_scan [0:LEVELS];
+            for (genvar p = 0; p < PAIRS; p++) begin : extract_pair
+                logic [5:0] width;
+                logic [6:0] local_start;
+                logic [63:0] pair_data;
+                logic [31:0] mask;
+                logic [4:0] sign_index;
+                assign width = window_pair_width[1][slot][p];
+                assign width_scan[0][p] = width;
+                for (genvar level = 0; level < LEVELS; level++) begin : sum_level
+                    if (p >= (1 << level)) begin : add_prior_pair
+                        assign width_scan[level+1][p] = width_scan[level][p] + width_scan[level][p-(1<<level)];
+                    end else begin : pass_pair
+                        assign width_scan[level+1][p] = width_scan[level][p];
                     end
                 end
-                if (pass == 0) begin : length_result
-                    assign offset_next_group_length[slot] = sums[3][7];
+                if (p == 0) begin : first_pair
+                    assign local_start = '0;
+                end else begin : later_pair
+                    assign local_start = {width_scan[LEVELS][p-1],1'b0};
+                end
+                assign pair_data = 64'(aligned >> local_start);
+                assign mask = 32'hffff_ffff >> (6'd32-width);
+                assign sign_index = 5'(width-6'd1);
+                for (genvar member = 0; member < 2; member++) begin : signed_delta
+                    logic [31:0] bits;
+                    logic sign_fill;
+                    if (member == 0) begin : low_member
+                        assign bits = pair_data[31:0];
+                    end else begin : high_member
+                        assign bits = 32'(pair_data >> width);
+                    end
+                    assign sign_fill = width != 0 && bits[sign_index];
+                    assign expanded_pairs[slot][p][member] = (bits & mask) | ({32{sign_fill}} & ~mask);
                 end
             end
         end
@@ -585,7 +630,7 @@ module uddc_channel_split
     assign parsed_format_id = parsed_error ? 4'd0 : layout_format_id;
     assign parsed_decor = !parsed_error && layout_decor;
     assign parsed_size_bytes = parsed_error ? 7'd0 : layout_size_bytes;
-    assign parsed_deltas = parsed_error ? 512'd0 : format_deltas[layout_format_id];
+    assign parsed_samples = parsed_error ? 512'd0 : format_samples[layout_format_id];
 
     // Stage payload order: tag/final, region and limits, format/decor,
     // index locations/strategies, then the stage-specific layout/error fields.
@@ -705,11 +750,11 @@ module uddc_channel_split
     endgenerate
 
     // Payload order (MSB to LSB) follows the named port concatenations.
-    de_rs_reg #(.NORST(1), .PLD_W(UNIT_ID_W+1+4+1+128+512+7+1)) u_output_slice (
+    de_rs_reg #(.NORST(1), .PLD_W(UNIT_ID_W+1+4+1+512+7+1)) u_output_slice (
         .aclk_i(clk), .aresetn_i(rst_n),
         .valid_i(layout_valid && emit_result), .ready_o(output_ready),
         .ready_i(m_ready), .valid_o(m_valid),
-        .payload_i({layout_unit_id, layout_package_id, parsed_format_id, parsed_decor, parsed_anchors, parsed_deltas, parsed_size_bytes, parsed_error}),
-        .payload_o({m_unit_id, m_pkg_id, m_fmt, m_decor, m_anchors, m_deltas, m_size_bytes, m_error})
+        .payload_i({layout_unit_id, layout_package_id, parsed_format_id, parsed_decor, parsed_samples, parsed_size_bytes, parsed_error}),
+        .payload_o({m_unit_id, m_pkg_id, m_fmt, m_decor, m_samples, m_size_bytes, m_error})
     );
 endmodule : uddc_channel_split

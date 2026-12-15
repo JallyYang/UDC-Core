@@ -28,8 +28,7 @@ module uddc_dic_dec
     logic a_pkg_id;
     logic [3:0] a_fmt;
     logic a_decor;
-    logic [3:0][31:0] a_anchors;
-    logic [511:0] a_deltas;
+    logic [511:0] a_samples;
     logic [6:0] a_size_bytes;
     logic a_error;
     logic b_valid;
@@ -37,19 +36,9 @@ module uddc_dic_dec
     logic [UNIT_ID_W - 1:0] b_unit_id;
     logic b_pkg_id;
     logic [3:0] b_fmt;
-    logic b_decor;
-    logic [511:0] b_planes;
+    logic [511:0] b_pixels;
     logic [6:0] b_size_bytes;
     logic b_error;
-    logic c_valid;
-    logic c_ready;
-    logic [UNIT_ID_W - 1:0] c_unit_id;
-    logic c_pkg_id;
-    logic [3:0] c_fmt;
-    logic c_decor;
-    logic [511:0] c_planes;
-    logic [6:0] c_size_bytes;
-    logic c_error;
     uddc_channel_split #(.UNIT_ID_W(UNIT_ID_W)) u_parse (
         .clk(clk),
         .rst_n(rst_n),
@@ -67,8 +56,7 @@ module uddc_dic_dec
         .m_pkg_id(a_pkg_id),
         .m_fmt(a_fmt),
         .m_decor(a_decor),
-        .m_anchors(a_anchors),
-        .m_deltas(a_deltas),
+        .m_samples(a_samples),
         .m_size_bytes(a_size_bytes),
         .m_error(a_error)
     );
@@ -81,8 +69,7 @@ module uddc_dic_dec
         .s_pkg_id(a_pkg_id),
         .s_fmt(a_fmt),
         .s_decor(a_decor),
-        .s_anchors(a_anchors),
-        .s_deltas(a_deltas),
+        .s_samples(a_samples),
         .s_size_bytes(a_size_bytes),
         .s_error(a_error),
         .m_valid(b_valid),
@@ -90,12 +77,11 @@ module uddc_dic_dec
         .m_unit_id(b_unit_id),
         .m_pkg_id(b_pkg_id),
         .m_fmt(b_fmt),
-        .m_decor(b_decor),
-        .m_planes(b_planes),
+        .m_pixels(b_pixels),
         .m_size_bytes(b_size_bytes),
         .m_error(b_error)
     );
-    uddc_correlation #(.UNIT_ID_W(UNIT_ID_W), .REGISTER_OUTPUT(1'b0)) u_color (
+    uddc_reconstruct_pixel #(.UNIT_ID_W(UNIT_ID_W)) u_pixel (
         .clk(clk),
         .rst_n(rst_n),
         .s_valid(b_valid),
@@ -103,32 +89,9 @@ module uddc_dic_dec
         .s_unit_id(b_unit_id),
         .s_pkg_id(b_pkg_id),
         .s_fmt(b_fmt),
-        .s_decor(b_decor),
-        .s_planes(b_planes),
+        .s_pixels(b_pixels),
         .s_size_bytes(b_size_bytes),
         .s_error(b_error),
-        .m_valid(c_valid),
-        .m_ready(c_ready),
-        .m_unit_id(c_unit_id),
-        .m_pkg_id(c_pkg_id),
-        .m_fmt(c_fmt),
-        .m_decor(c_decor),
-        .m_planes(c_planes),
-        .m_size_bytes(c_size_bytes),
-        .m_error(c_error)
-    );
-    uddc_reconstruct_pixel #(.UNIT_ID_W(UNIT_ID_W)) u_pixel (
-        .clk(clk),
-        .rst_n(rst_n),
-        .s_valid(c_valid),
-        .s_ready(c_ready),
-        .s_unit_id(c_unit_id),
-        .s_pkg_id(c_pkg_id),
-        .s_fmt(c_fmt),
-        .s_decor(c_decor),
-        .s_planes(c_planes),
-        .s_size_bytes(c_size_bytes),
-        .s_error(c_error),
         .m_valid(m_valid),
         .m_ready(m_ready),
         .m_unit_id(m_unit_id),
