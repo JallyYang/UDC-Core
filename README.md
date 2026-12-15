@@ -24,6 +24,8 @@
 当前编码器采用 [32B 分拍编码路径](docs/UDC_STREAMING.md)，Clear 与 DIC 并行，
 Clear 命中也等待已启动的两个 DIC 包处理完成。
 
+[UDDC 数据通路优化设计报告](docs/UDDC_SIMD_DESIGN.md) 说明分段进位、像素布局、S7 颜色恢复及验证结果。
+
 当前解码器统一使用流式快照调度。pkg0 从首拍 32B 启动，后续快照连续送入并去重。
 [三个可选解析寄存点](docs/UDDC_PARSER_PIPELINE.md) 默认全开，96B 和单扇区 DIC 定向用例
 分别在 T13 和 T11 输出首拍。三个寄存点全关时，分别在 T10 和 T8 输出首拍。
