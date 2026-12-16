@@ -25,7 +25,7 @@ module uddc_reconstruct_pixel
 
     localparam logic [31:0] OUTPUT_WIDTH = UNIT_ID_W+1+4+7+1+512;
 
-    // S7 already produces raw pixel order. Keep the dedicated two-entry
+    // S8 already produces raw pixel order. Keep the dedicated two-entry
     // REG OUT for output timing, backpressure and error masking.
     // Payload order (MSB to LSB) follows the named port concatenations.
     de_rs_reg #(.NORST(1), .PLD_W(OUTPUT_WIDTH)) u_output_slice (

@@ -1,6 +1,6 @@
 # UDDC 解码器 RTL 详细设计报告
 
-本文定义从 `uddc_dec_core` 输入握手到 128 B 输出退休的完整实现。依据 [main 上的 RTL 版本 bab26ad](https://github.com/JallyYang/UDC-Core/tree/bab26ad211b0b090ed0ad99584ac5afd9a1d6288/rtl)。适用范围为 UDDC 解码端，包括 Raw、Clear 和双包 DIC。编码端怎样选模式、怎样搜索最优索引不影响解码。
+本文定义从 `uddc_dec_core` 输入握手到 128 B 输出退休的完整实现。依据[当前 RTL](../rtl/)。适用范围为 UDDC 解码端，包括 Raw、Clear 和双包 DIC。编码端怎样选模式、怎样搜索最优索引不影响解码。
 
 按本文重建时，可以先用附录 A 的接口建空模块，再按第 2 节接流水，第 3、10 节写调度和输出，第 4～9 节填入数据运算。第 11 节给出逐位和逐拍对照值。附录 B 是可独立执行的整单元参考模型，采用顺序读字段、逐样本预测，便于交叉检查并行 RTL。
 
@@ -9,8 +9,8 @@
 | [1　边界与接口](#s1)、[2　寄存与连线](#s2) | 搭出可反压的整机骨架 |
 | [3　接收与分发](#s3) | 实现输入槽、快照、Clear 和上下文生命周期 |
 | [4　格式常量](#s4)、[5　S0](#s5)、[6　S1](#s6) | 从压缩流得到每个物理窗口的有效长度 |
-| [7　S2](#s7)、[8　S3](#s8) | 算出绝对位址，提取并排成 512 bit，抑制重复结果 |
-| [9　S4～S7 与 REG OUT](#s9) | 重建像素，控制各字段进位，执行颜色恢复 |
+| [7　S2](#s7)、[8　S3 和 S4](#s8) | 算出绝对位址，提取并排成 512 bit，抑制重复结果 |
+| [9　S5～S8 与 REG OUT](#s9) | 重建像素，控制各字段进位，执行颜色恢复 |
 | [10　合包与退休](#s10) | 顺序输出、错误收敛、ID 释放 |
 | [11　算例与周期](#s11)、[12　验收](#s12) | 对照中间值、边界条件和时序 |
 | [附录 A](#ports)、[附录 B](#model) | SystemVerilog 接口、Python 功能模型 |
@@ -65,7 +65,7 @@ s → u_split ──────────────────────
        │                                                         ▲ │
        └─ req → u_dic                                            │ │
                  u_parse → a → u_delta → b → u_pixel ── result ──┘ │
-                   S0..S3      S4..S7        REG OUT                │
+                   S0..S4      S5..S8        REG OUT                │
        ▲                                                           │
        └────────────────── retire_valid, retire_unit_id ─────────────┘
 ```
@@ -98,7 +98,7 @@ rd'       = rd XOR get
 
 若 put，写 data[wr]。对每项 i，put 且 wr=i 时置 avl[i]，否则 get 且 rd=i 时清，其他保持。`NORST=1` 时数据只按写使能更新，`NORST=0` 时数据也异步清零。解码器数据路径使用前者。空时写入最快下一拍可读，满时即使当拍读出也不接受写入。占用 1 时可同拍读写不同项。这两个边界条件决定反压波形。
 
-`uddc_parse_stage` 在 REGISTERED=1 时实例化该缓冲，等于 0 时 `m_valid=s_valid, m_data=s_data, s_ready=m_ready`。S0、S1、S2 后分别受 `UDDC_PARSE_INDEX_REG`、`UDDC_PARSE_OFFSET_REG`、`UDDC_PARSE_LAYOUT_REG` 控制，宏默认均为 1，对应 channel_split 内同名含义的 REGISTERED 参数。只改变寄存边界，保留组合计算与先后顺序。
+`uddc_channel_split` 仅保留 `UNIT_ID_W` 参数。S0 至 S4 各自直接实例化一个两项 `de_rs_reg`，数据、位宽、标签和有效状态按同一次握手推进。
 
 ### 2.2　每个寄存边界存什么
 
@@ -108,14 +108,15 @@ rd'       = rd XOR get
 |---|---|---:|
 | split 快照队列 | id, p, cbmd(4), D, available_bytes(7), final | U+781 |
 | Clear 输出 | id, raw(1024) | U+1024 |
-| S0 后 INDEX | id, p, final, D, R, V, f, z, ix_start(4×7), strategy(4), I, err | U+835 |
-| S1 后 OFFSET | 同 INDEX，更新 err，再在最低端拼 L(8×7) | U+891 |
-| S2 后 LAYOUT | id, p, final, D, R, f, z, ix_start(4×7), strategy(4), anchor_start(4×8), addr(8×10), sz, err | U+937 |
-| S3 提取输出 a | id, p, f, z, samples(512), sz, err | U+526 |
-| S4、S5、S6、S7 各一级 | sums(512), f, id, p, z, err, sz | U+526 |
+| S0 find_index | id, p, final, D, R, V, f, z, ix_start(4×7), strategy(4), I, err | U+835 |
+| S1 index_to_window_length | id, p, final, D, R, V, f, z, width(36×6), I, err, L(8×7) | U+1075 |
+| S2 cal_window_addr | id, p, final, D, R, f, z, width(36×6), anchor_start(4×8), addr(8×10), sz, err | U+1121 |
+| S3 extract_window | id, p, final, f, z, anchors(4×32), windows(576), width(36×6), half_offset(20×6), sz, err | U+1055 |
+| S4 extract_delta 输出 a | id, p, f, z, samples(512), sz, err | U+526 |
+| S5、S6、S7、S8 各一级 | sums(512), f, id, p, z, err, sz | U+526 |
 | REG OUT | id, p, f, sz, err, raw(512) | U+525 |
 
-S3 至 REG OUT 共六个固定寄存边界。S3 的写使能包含快照去重，其他计算级把上游 valid 接本级缓冲输入 valid，缓冲输入 ready 返回上游，输出接下一级。S4 接到 a 后直接计算第一级加法。
+S0 至 REG OUT 共十个固定寄存边界。S4 的写使能包含快照去重。其他计算级把上游 valid 接本级缓冲输入 valid，缓冲输入 ready 返回上游。S5 接到 a 后计算第一级加法。
 
 <a id="s3"></a>
 
@@ -231,7 +232,7 @@ P0 可以依次送 32、64、96 B，也可以因队列满或前一单元占用�
 | 14 | 32,32,32,0 | 6,5,5,0 | 1 | 0,1,2,3,4,5,6,7,7 | 0,1,6,2,3,4,5,7 |
 | 15 | 0,0,0,0 | 0,0,0,0 | 1 | 0,0,0,0,0,0,0,0,0 | 0,1,2,3,4,5,6,7 |
 
-### 4.1　用同一张表生成 S1、S2、S3 的连线
+### 4.1　用同一张表生成 S1、S2、S4 的连线
 
 1. f=0、15 无效。其余格式满足 `Σ W[c]×n[c]=512`。每通道 k=0 存 anchor，k=1 至 n−1 存 delta。每两个相邻 delta 共用一个索引宽度。通道 c 有 `J[c]=floor(n[c]/2)` 个 pair，其全局 pair 起点为 `F[c]=Σ(i<c) J[i]`。
 2. 逻辑组 g 的全局 pair 为 `[G[g],G[g+1])`。若相等，该组不占用，长度、窗口地址、路由宽度清零。否则找唯一满足 `F[c] ≤ G[g] < F[c]+J[c]` 的 c。组不会跨通道。窗口 s=T[g]。一个格式内 T 为排列，八个目的唯一。
@@ -259,7 +260,7 @@ P1 的倒向分配单位是整个通道索引字段、整个 anchor 或整个通
 
 ### 5.2　边缘切片与包头
 
-令 E 为 192 位边缘数据。P0 取 `D[191:0]`，P1 在 R=256、512、其余时分别取 `D[255:64]`、`D[511:320]`、`D[767:576]`。索引窗口 X 共 107 位，P0 取 `E[106:0]`，P1 取 `E[191:85]`。S1、S3 都按当前级携带的 D、R、p 重取 X。下表是 E 内的局部位号。
+令 E 为 192 位边缘数据。P0 取 `D[191:0]`，P1 在 R=256、512、其余时分别取 `D[255:64]`、`D[511:320]`、`D[767:576]`。索引窗口 X 共 107 位，P0 取 `E[106:0]`，P1 取 `E[191:85]`。S1 从 S0 携带的 D、R、p 读取 X。下表是 E 内的局部位号。
 
 | 字段 | P0 | P1 | 使用规则 |
 |---|---|---|---|
@@ -280,7 +281,7 @@ err0    = (R==0) || (C==0) || (reserved!=0)
           || (p ? V<R : (V<h0 || I>V))
 ```
 
-I 是从包外缘算到全部索引结束的距离，ix_start 是 X 内低位号。例如 P1 的索引低位转绝对位号应加 R−107。包含头和索引最多 107 位，进一步包含所有 anchor 最多 179 位，故 192 位切片足够。无效快照仍带着 err0 传到 S3，由 final 决定如何处理。
+I 是从包外缘算到全部索引结束的距离，ix_start 是 X 内低位号。例如 P1 的索引低位转绝对位号应加 R−107。包含头和索引最多 107 位，进一步包含所有 anchor 最多 179 位，故 192 位切片足够。无效快照仍带着 err0 传到 S4，由 final 决定如何处理。
 
 <a id="s6"></a>
 
@@ -306,7 +307,7 @@ w 为 6 位，必须能表示 32。code=0 不占位，非零普通码从 2 位�
 | 16、24 | 4 | 1～14 → 2～15，15 → W |
 | 32 | 5 | 1～30 → 2～31，31 → 32 |
 
-S1 和 S3 各做一次译码。S1 负责报错和组长，S3 从紧凑字段恢复 w。两级间保存索引位置、策略和原始快照即可。
+S1 将 w 按物理窗口编号 s、窗口内对号 h 写入 `s1_pair_width[4*s+h]`。窗口 0～6 各预留四对，窗口 7 预留八对，共 36×6 位。组长计算和 S1 寄存器共用译码结果。位宽在 S2 与 S3 继续随数据打拍，后级无需重读索引。
 
 ### 6.2　普通窗口
 
@@ -381,11 +382,11 @@ err2 = err1 || used==0 || used>R || used>V
 
 <a id="s8"></a>
 
-## 8　S3　并行提取、符号扩展和快照去重
+## 8　S3 提取窗口，S4 提取差分、扩展符号和去重
 
 ### 8.1　先对齐再取样
 
-每个通道先按 `anchor=(E >> anchor_start[c]) & mask32(W[c])` 取低 W 位，写入 `pos(c,0)`。各物理窗口按下表并行展开。B 是固定对齐宽度，Nw 是候选源的 32 位字数。
+每个通道先按 `anchor=(E >> anchor_start[c]) & mask32(W[c])` 取低 W 位，在 S3 寄存，S4 写入 `pos(c,0)`。各物理窗口按下表并行展开。B 是固定对齐宽度，Nw 是候选源的 32 位字数。
 
 | s | 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
@@ -399,13 +400,14 @@ err2 = err1 || used==0 || used>R || used>V
 
 ### 8.2　局部起点和符号扩展
 
-从 LAYOUT 的 X 和 ix_start 按 6.1 再译码，按 4.1 接到窗口。因单成员只可能在最后，任一有效 pair 之前的所有 pair 都有两个成员。直接求 w 的前缀，最后补低位 0。
+S3 从 S2 取得每对的 w，并行计算前缀和并对齐窗口。窗口 0～7 在 576 位载荷中的低位依次是 0、96、176、248、320、384、448、512。单成员只能出现在末对，所以前驱均为完整对。S3 对 h≥2 保存 `half_offset[2*s+h-2]=u_last[h-1]`。S4 从同一队首读取窗口、锚点、w 和 half_offset。
 
 ```text
 u0[h] = w[h]
 u_next[h] = u_prev[h] + (h>=distance ? u_prev[h-distance] : 0)
 local[0]  = 0
-local[h]  = {u_last[h-1],1'b0}                  // h>0
+local[1]  = {w[0],1'b0}
+local[h]  = {half_offset[2*s+h-2],1'b0}          // h>=2
 pair_data = low64(aligned >> local[h])
 bits0     = pair_data[31:0]
 bits1     = low32(pair_data >> w[h])
@@ -424,13 +426,13 @@ w=0 得 0，w=32 保留原值。例 w=3 的 101 表示 −3，扩到 11 位为 0
 
 ### 8.3　每包只写一次结果
 
-令 `tag={id,p}`。result_sent 每个 tag 占 1 位，异步清零。以下 ready 用 S3 输出缓冲的输入 ready，绝不能用 REG OUT 的 ready 代替。
+令 `tag={id,p}`。result_sent 每个 tag 占 1 位，异步清零。以下 ready 用 S4 输出缓冲的输入 ready，绝不能用 REG OUT 的 ready 代替。
 
 ```text
-emit          = (!err2 || final) && !result_sent[tag]
-layout_ready  = !emit || output_ready
-take          = layout_valid && layout_ready
-slice_valid_i = layout_valid && emit
+emit          = (!s3_error || final) && !result_sent[tag]
+s3_ready      = !emit || s4_input_ready
+take          = s3_valid && s3_ready
+s4_valid_next = s3_valid && emit
 if take && final          then result_sent[tag]' = 0
 else if take && emit      then result_sent[tag]' = 1
 else                           保持
@@ -454,7 +456,7 @@ else                           保持
 
 先明确要还原的数值。对一个通道，以 W 位模加运算表示，`Y[0]=anchor`。k>0 时，若 k 不在行首则前驱为 k−1，行首前驱为 k−r。`Y[k]=Y[pred(k)]+delta[k] mod 2^W`。逐个追溯时先向左到行首，再沿第一列向上。fmt14 的 r=1，始终沿 k−1 追溯。
 
-硬件使用并行前缀。S4、S5、S6、S7 的距离 d 依次为 1、2、4、8。每一级的 A 等于上一级整个 512 位输出，S4 的 A 取 S3 samples。对每个有效格式、通道和样本生成 B 的固定接线，再按传入本级的 f 选择 B。
+硬件使用并行前缀。S5、S6、S7、S8 的距离 d 依次为 1、2、4、8。每一级的 A 等于上一级整个 512 位输出，S5 的 A 取 S4 samples。对每个有效格式、通道和样本生成 B 的固定接线，再按传入本级的 f 选择 B。
 
 ```text
 col   = k & (r-1)
@@ -463,16 +465,16 @@ dst   = base[c]+k*stride
 if k>=depth:
     src = base[c]+(k-depth)*stride
     B[dst +: W[c]] = A[src +: W[c]]
-else if S7 && z && f in {4,5,9,10,11} && c in {0,2}:
+else if S8 && z && f in {4,5,9,10,11} && c in {0,2}:
     src = base[1]+k*stride+((f==9 && c==2) ? 1 : 0)
     B[dst +: W[c]] = A[src +: W[c]]
 else:
     B[dst +: W[c]] = 0
 ```
 
-深度可用 7 位，实际取样地址用 9 位。一个级内全部源都取旧 A。各级输出分别覆盖从自身起最多 2、4、8、16 个节点。最长链是 fmt1 的 k=63，共 7 次左移和 7 次上移，包含自身共 15 项。S4 读入的根已是 anchor，后面无需另加一次。
+深度可用 7 位，实际取样地址用 9 位。一个级内全部源都取旧 A。各级输出分别覆盖从自身起最多 2、4、8、16 个节点。最长链是 fmt1 的 k=63，共 7 次左移和 7 次上移，包含自身共 15 项。S5 读入的根已是 anchor，后面无需另加一次。
 
-例如 r=4、k=6 的完整链为 `6→5→4→0`。S4 在 6 计算 D6+D5，在 4 计算 D4+anchor。S5 的 6 从上一级的 4 读取后两项并合并。S6 没有更远的祖先。这说明跨行时不能直接把线性索引减 d。
+例如 r=4、k=6 的完整链为 `6→5→4→0`。S5 在 6 计算 D6+D5，在 4 计算 D4+anchor。S6 的 6 从上一级的 4 读取后两项并合并。S7 没有更远的祖先。这说明跨行时不能直接把线性索引减 d。
 
 ### 9.2　32 位字内可控进位
 
@@ -507,23 +509,23 @@ es = low40(ea+eb)                       // 全部段共用这一条加法
 
 控制位算的是 enable+0+cin，其进位输出恰为 enable AND cin。舍弃该位自身的和与最高位外溢。以 fmt9 为例，C0 占 [10:0]，C1 占 [21:11]，C2 占 [31:22]。C0 的 bit 7→8 和 9→10 要通过，10→11 必须截断。令 a=0x000007ff、b_input=1，fmt9 得 0，fmt3 得 0x00000800。前者保留 C0 模 2048 的结果，且 C1 不会被多加 1。补码负数也按此规则处理。
 
-### 9.3　S7 同时承担最后一级预测和颜色恢复
+### 9.3　S8 同时承担最后一级预测和颜色恢复
 
-| 条件 | S7 对该样本的 B |
+| 条件 | S8 对该样本的 B |
 |---|---|
-| 有距离 8 的祖先 | 取 S6 的该祖先。只有 fmt1、2、6 存在这类样本 |
-| f 为 4、5、9、10、11 且 z=1，目标 C0 | 同一 k 的 S6.C1 |
-| 同上，目标 C2 且 f=9 | S6.C1[10:1]，即 11 位无符号值右移 1 |
-| 同上，目标 C2 且 f≠9 | 同一 k 的 S6.C1 |
+| 有距离 8 的祖先 | 取 S7 的该祖先。只有 fmt1、2、6 存在这类样本 |
+| f 为 4、5、9、10、11 且 z=1，目标 C0 | 同一 k 的 S7.C1 |
+| 同上，目标 C2 且 f=9 | S7.C1[10:1]，即 11 位无符号值右移 1 |
+| 同上，目标 C2 且 f≠9 | 同一 k 的 S7.C1 |
 | 其他 | 0 |
 
-颜色格式在 S6 后已完成自身预测，故上述两种加法不会争用同一字段。颜色恢复包括 k=0。C1 与存在的 C3 不做颜色相加。以 fmt9 为例，`C0'=(C0+C1) mod 2048`，`C2'=(C2+(C1>>1)) mod 1024`。两个包各自用自己的 z。
+颜色格式在 S7 后已完成自身预测，故上述两种加法不会争用同一字段。颜色恢复包括 k=0。C1 与存在的 C3 不做颜色相加。以 fmt9 为例，`C0'=(C0+C1) mod 2048`，`C2'=(C2+(C1>>1)) mod 1024`。两个包各自用自己的 z。
 
 ### 9.4　元数据和独立输出寄存
 
-S4 在 s_error 时把 f 置 0，其余 id、p、z、err、sz 直接带入。以后各级透传自身输入的元数据。每一级只要 err 或 f=0、15 就把 sums 置零，否则写 16 个字的和。S7 输出 pixels，已消耗 z。四级间按第 2 节的握手逐级停顿。
+S5 在 s_error 时把 f 置 0，其余 id、p、z、err、sz 直接带入。以后各级透传自身输入的元数据。每一级只要 err 或 f=0、15 就把 sums 置零，否则写 16 个字的和。S8 输出 pixels，已消耗 z。四级间按第 2 节的握手逐级停顿。
 
-`uddc_reconstruct_pixel` 必须保留独立两项 REG OUT。写入 `{id,p,err?0:f,sz,err,err?0:pixels}`，读口即 result。此处不再做转置或颜色加法，也不重算 sz。发生解析错误时 sz 已在 S3 清零。省略这个缓冲会同时改变首拍延迟、在途容量和反压路径。
+`uddc_reconstruct_pixel` 必须保留独立两项 REG OUT。写入 `{id,p,err?0:f,sz,err,err?0:pixels}`，读口即 result。此处不再做转置或颜色加法，也不重算 sz。发生解析错误时 sz 已在 S4 清零。省略这个缓冲会同时改变首拍延迟、在途容量和反压路径。
 
 <a id="s10"></a>
 
@@ -647,9 +649,9 @@ P1 P     = [0,2,6,16,26,34,46,67,91]
 
 ### 11.3　从样本到输出字
 
-C0 第一个 pair 取 0xa5c6 低四位 0110，先取低两位 10 得 −2，再取 01 得 +1。第二对宽度为 0，第三对的起点仍为 bit 4。下表用带符号十进制表示 S3 的非根 delta，后续按字段无符号模值显示。每项顺序均为 (C0,C1,C2)。
+C0 第一个 pair 取 0xa5c6 低四位 0110，先取低两位 10 得 −2，再取 01 得 +1。第二对宽度为 0，第三对的起点仍为 bit 4。下表用带符号十进制表示 S4 的非根 delta，后续按字段无符号模值显示。每项顺序均为 (C0,C1,C2)。
 
-| k | S3 两包相同 | S4 | S5 | S6 亦即 P0 的 S7 | P1 的 S7 |
+| k | S4 两包相同 | S5 | S6 | S7 亦即 P0 的 S8 | P1 的 S8 |
 |---:|---|---|---|---|---|
 | 0 | (2047,5,1023) | (2047,5,1023) | (2047,5,1023) | (2047,5,1023) | (4,5,1) |
 | 1 | (−2,0,−4) | (2045,5,1019) | (2045,5,1019) | (2045,5,1019) | (2,5,1021) |
@@ -669,19 +671,19 @@ ffc0300300802804018028040100380600c0380500c040060000380700803806
 
 ### 11.4　时钟沿和空流水延迟
 
-T0 为首拍输入握手的上升沿。假设复位后空机，后续拍连续，输出始终 ready，各缓冲无阻塞。下表列接受事件的时钟沿。设 Jreg 为三个可选解析寄存点的开启数，默认 3。
+T0 为首拍输入握手的上升沿。假设复位后空机，输入连续，输出始终 ready，各缓冲无阻塞。
 
-| 模式 | 建 ctx | 关键事件 | 首拍，全开 | 首拍，全旁路 |
-|---|---|---|---|---|
-| Raw | T4 | T0～T3 收满，T4 写输出槽 | T5 | T5 |
-| Clear | T1 | T2 接受请求，T3 写回 | T4 | T4 |
-| DIC 1 | T0 | T1 P1 入队，T2 解析端接受 P1 | T11 | T8 |
-| DIC 2、3、4 | T0 | T2 P1 入队，T3 解析端接受 P1 | T12 | T9 |
-| DIC 5 | T0 | T3 P1 入队，T4 解析端接受 P1 | T13 | T10 |
+| 模式 | 建 ctx | 关键事件 | 首拍 |
+|---|---|---|---|
+| Raw | T4 | T0～T3 收满，T4 写输出槽 | T5 |
+| Clear | T1 | T2 接受请求，T3 写回 | T4 |
+| DIC 1 | T0 | T1 P1 入队，T2 解析端接受 P1 | T12 |
+| DIC 2、3、4 | T0 | T2 P1 入队，T3 解析端接受 P1 | T13 |
+| DIC 5 | T0 | T3 P1 入队，T4 解析端接受 P1 | T14 |
 
-若 DIC 有 b 拍输入，P1 在 T(b+1) 进入解析端，经过 Jreg 个可选边界与六个固定边界，首拍输出在 `T(b+7+Jreg)`。无反压时另三拍依次为首拍后 1、2、3 拍。不能把该延迟套到等待前序单元或缓存已满的情况。
+若 DIC 有 b 拍输入，P1 在 T(b+1) 进入解析端，经过十个固定边界，首拍输出在 `T(b+11)`。无反压时其余三拍依次为首拍后 1、2、3 拍。等待前序单元或缓冲满时另计。
 
-以 CBMD=5、默认寄存为例，逐拍跟踪决定首拍可用时间的 P1。表中写缓冲表示在该沿写入，下一拍可从缓冲读出。
+以 CBMD=5为例，逐拍跟踪决定首拍可用时间的 P1。表中写缓冲表示在该沿写入，下一拍可从缓冲读出。
 
 | 沿 | 本单元事件 |
 |---|---|
@@ -689,14 +691,15 @@ T0 为首拍输入握手的上升沿。假设复位后空机，后续拍连续�
 | T1 | 中 32 B、P0 64 B 快照入队，解析前一快照 |
 | T2 | 高 32 B、P0 96 B 最终快照入队 |
 | T3 | P1 96 B 最终快照入队，释放输入槽 |
-| T4、T5、T6 | P1 依次写 INDEX、OFFSET、LAYOUT |
-| T7 | P1 写 S3 输出缓冲 |
-| T8～T11 | 依次写 S4、S5、S6、S7 |
-| T12 | P1 写 REG OUT |
-| T13 | P1 被 u_out 接受并旁路到队首判断，输出 P0 低 256 位 |
-| T14～T16 | 依次输出剩余三拍，T16 退休 |
+| T4、T5、T6 | P1 依次写 S0、S1、S2 |
+| T7 | P1 写 S3 窗口、锚点、位宽和组内偏移 |
+| T8 | P1 写 S4 解析结果 |
+| T9～T12 | 依次写 S5、S6、S7、S8 |
+| T13 | P1 写 REG OUT |
+| T14 | u_out 接受 P1 并转发到队首判断，输出 P0 低 256 位 |
+| T15～T17 | 依次输出剩余三拍，T17 退休 |
 
-若 T13 起 m_ready=0，P1 仍可被 u_out 接受，T13 后从已存的槽继续输出相同首拍。只在真正的输出握手后移动 beat。若 P0 在首个快照已成功，则 T5 写 S3 输出，T6、T7 消费并丢弃其余 P0 快照，T7 清该包 sent。P1 的时刻不变。
+若 T14 起 m_ready=0，u_out 仍可接受 P1，随后从已存的槽继续输出相同首拍。只在输出握手后移动 beat。若 P0 在首个快照已成功，则 T5 写 S4，T6、T7 消费并丢弃其余 P0 快照，T7 清该包 sent。P1 的时刻不变。
 
 <a id="s12"></a>
 
@@ -730,16 +733,16 @@ bash tests/run_de_rs_reg.sh
 bash tests/run_uddc_parser.sh
 bash tests/run_uddc_simd.sh
 bash tests/run_uddc.sh
-UDDC_PARSE_INDEX_REG=0 UDDC_PARSE_OFFSET_REG=0 UDDC_PARSE_LAYOUT_REG=0 bash tests/run_uddc.sh
+UDDC_TEST_SLOTS=8 bash tests/run_uddc.sh
 ```
 
-**本报告的交叉检查**使用 tests/uddc_generate.py 产生的 908 个单元和 tests/uddc_latency_vectors.py 的 1,698 个单元。附录 B 逐条比较 raw 与 error。将 2,606 个单元串起来，在 N=4 的 RTL 仿真中分别启用和旁路全部三个可选边界，随机插入输入空拍与输出反压。两次各通过 10,424 拍数据、错误、分帧、顺序和稳定性检查及 9 个复位恢复场景。第 11 节单独用一个正确样本和五个变体做连续输入输出测试，两种配置均通过。该组仿真取 N=4，模块默认 N=8。周期表基于无阻塞握手，未据此推算工艺频率或面积。
+整核回归使用 tests/uddc_generate.py 产生的 908 个单元和 tests/uddc_latency_vectors.py 的 1,698 个单元。N=4 和 N=8 各检查 10,424 拍数据、错误、分帧、顺序和稳定性，并覆盖 9 个复位恢复场景。解析器以 66e10f3 为参考比对 4,192 份快照。周期表基于无阻塞握手，工艺频率和面积需另行评估。
 
 <a id="ports"></a>
 
 ## 附录 A　可直接建立文件的 SystemVerilog 接口
 
-以下为空模块骨架，顺序与解码部分的编译清单一致。每个模块各存为同名 .sv，填入主体时保留端口方向与维度。三个宏默认定义放在 uddc_channel_split 所在文件的模块声明之前。复用已有模块时请避免重复定义。
+以下为空模块骨架，顺序与解码部分的编译清单一致。每个模块各存为同名 .sv，填入主体时保留端口方向与维度。复用已有模块时请避免重复定义。
 
 ### de_rs_reg
 
@@ -824,44 +827,12 @@ module uddc_clear_recon
 endmodule
 ```
 
-### uddc_parse_stage
-
-```systemverilog
-module uddc_parse_stage #(
-    parameter logic REGISTERED = 1'b1,
-    parameter logic [31:0] DATA_WIDTH = 1
-) (
-    input logic clk,
-    input logic rst_n,
-    input logic s_valid,
-    output logic s_ready,
-    input logic [DATA_WIDTH-1:0] s_data,
-    output logic m_valid,
-    input logic m_ready,
-    output logic [DATA_WIDTH-1:0] m_data
-);
-endmodule
-```
-
 ### uddc_channel_split
 
 ```systemverilog
-`ifndef UDDC_PARSE_OFFSET_REG
-`define UDDC_PARSE_OFFSET_REG 1
-`endif
-`ifndef UDDC_PARSE_INDEX_REG
-`define UDDC_PARSE_INDEX_REG 1
-`endif
-`ifndef UDDC_PARSE_LAYOUT_REG
-`define UDDC_PARSE_LAYOUT_REG 1
-`endif
-
 module uddc_channel_split
     #(
-        parameter logic [31:0] UNIT_ID_W = 4,
-        parameter logic OFFSET_REGISTERED = `UDDC_PARSE_OFFSET_REG,
-        parameter logic INDEX_REGISTERED = `UDDC_PARSE_INDEX_REG,
-        parameter logic LAYOUT_REGISTERED = `UDDC_PARSE_LAYOUT_REG
+        parameter logic [31:0] UNIT_ID_W = 4
     )
     (
         input logic clk,

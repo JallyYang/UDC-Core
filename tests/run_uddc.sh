@@ -12,19 +12,9 @@ else
 fi
 jobs=${UDDC_TEST_JOBS:-4}
 slots=${UDDC_TEST_SLOTS:-4}
-offset_reg=${UDDC_PARSE_OFFSET_REG:-1}
-index_reg=${UDDC_PARSE_INDEX_REG:-1}
-layout_reg=${UDDC_PARSE_LAYOUT_REG:-1}
-for value in "$offset_reg" "$index_reg" "$layout_reg"; do
-    [[ "$value" == 0 || "$value" == 1 ]] || { echo 'Parser register switches must be 0 or 1' >&2; exit 2; }
-done
-extra_stages=$((offset_reg + index_reg + layout_reg))
 # -include also accommodates Python-distributed Verilator builds whose make
 # configuration leaves the GCC precompiled-header inclusion flag empty.
 common=(--cc --exe --build --assert -Wno-fatal -j "$jobs" -CFLAGS -O0
-        +define+UDDC_PARSE_OFFSET_REG="$offset_reg"
-        +define+UDDC_PARSE_INDEX_REG="$index_reg"
-        +define+UDDC_PARSE_LAYOUT_REG="$layout_reg"
         -MAKEFLAGS 'CFG_CXXFLAGS_PCH_I=-include OPT_FAST=-O0')
 python3 tests/uddc_generate.py "$build_dir/vectors.txt"
 "${simulator[@]}" "${common[@]}" --top-module uddc_dec_split \
@@ -46,13 +36,13 @@ decoder="$build_dir/obj$slots/Vuddc_dec_core"
 python3 -B tests/uddc_latency_vectors.py "$build_dir/latency"
 "$decoder" "$build_dir/latency/raw_prefetch.txt" --continuous \
     --stall-output=256 --expect-prefetch="$((2*slots))"
-# Every register configuration uses the same streaming dispatch schedule.
+# Five fixed parser stages. Count cycles from the first accepted input beat.
 for name in boundary reverse_boundary mixed wide bad_header; do
     "$decoder" "$build_dir/latency/$name.txt" --continuous \
-        --expect-first="$((10+extra_stages))" --max-gaps=0
+        --expect-first=14 --max-gaps=0
 done
 "$decoder" "$build_dir/latency/short.txt" --continuous \
-    --expect-first="$((8+extra_stages))" --max-gaps=0
+    --expect-first=12 --max-gaps=0
 "$decoder" "$build_dir/latency/clear_then_boundary.txt" --continuous \
-    --expect-first=4 --max-gaps="$((3+extra_stages))"
+    --expect-first=4 --max-gaps=7
 echo "Build logs and vectors: $build_dir"

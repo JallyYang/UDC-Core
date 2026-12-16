@@ -11,15 +11,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        registers: [1, 0]
+        slots: [4, 8]
     env:
-      UDDC_PARSE_OFFSET_REG: ${{ matrix.registers }}
-      UDDC_PARSE_INDEX_REG: ${{ matrix.registers }}
-      UDDC_PARSE_LAYOUT_REG: ${{ matrix.registers }}
+      UDDC_TEST_SLOTS: ${{ matrix.slots }}
       UDDC_TEST_JOBS: 2
       UDDC_TEST_BUILD_DIR: /tmp/uddc-regression
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
@@ -35,6 +35,7 @@ jobs:
           }
           export -f verilator
           bash tests/run_uddc.sh
+          if [[ "$UDDC_TEST_SLOTS" == 4 ]]; then bash tests/run_uddc_parser.sh; fi
       - name: Show compiler diagnostics on failure
         if: failure()
         run: tail -n 60 "$UDDC_TEST_BUILD_DIR"/*-build.log || true

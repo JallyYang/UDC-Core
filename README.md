@@ -24,18 +24,17 @@
 当前编码器采用 [32B 分拍编码路径](docs/UDC_STREAMING.md)，Clear 与 DIC 并行，
 Clear 命中也等待已启动的两个 DIC 包处理完成。
 
-[UDDC 解码器 RTL 详细设计报告](docs/UDDC_RTL_DESIGN.md) 给出整机接口、逐拍状态转移、14 种格式的位级布局、S0～S7 及 REG OUT 的实现方程、双包算例和可运行的参考模型。
+[UDDC 解码器 RTL 详细设计报告](docs/UDDC_RTL_DESIGN.md) 给出整机接口、逐拍状态转移、14 种格式的位级布局、S0～S8 及 REG OUT 的实现方程、双包算例和可运行的参考模型。
 
-[UDDC 数据通路优化设计报告](docs/UDDC_SIMD_DESIGN.md) 说明分段进位、像素布局、S7 颜色恢复及验证结果。
+[UDDC 数据通路优化设计报告](docs/UDDC_SIMD_DESIGN.md) 说明分段进位、像素布局、S8 颜色恢复及验证结果。
 
 当前解码器统一使用流式快照调度。pkg0 从首拍 32B 启动，后续快照连续送入并去重。
-[三个可选解析寄存点](docs/UDDC_PARSER_PIPELINE.md) 默认全开，96B 和单扇区 DIC 定向用例
-分别在 T13 和 T11 输出首拍。三个寄存点全关时，分别在 T10 和 T8 输出首拍。
+[五级固定解析流水](docs/UDDC_PARSER_PIPELINE.md) 在无停顿时，96B 和单扇区 DIC 定向用例分别在 T14 和 T12 输出首拍。
 端口、解析细节及反压见 [channel_split 模块详解](docs/UDDC_CHANNEL_SPLIT.md)。
 
 级间握手打拍统一使用 [de_rs_reg](docs/DE_RS_REG.md)：两项缓冲、最小一拍延迟，
-上游ready仅由本地占用决定。三个解析边界仍可独立旁路。
-S3 按最终像素位序打包锚点与差分，S4～S7 复用分段加法器。S7 兼做颜色恢复，保留独立 REG OUT。
+上游 ready 仅由本地占用决定。
+S4 按最终像素位序打包锚点与差分，S5～S8 复用分段加法器。S8 兼做颜色恢复，保留独立 REG OUT。
 
 复位约定：上下游及所有子模块共用 `rst_n`，复位期间不进行有效传输。
 组合逻辑不直接使用复位信号屏蔽 ready/valid；复位期间即使信号为高也不计为握手。
@@ -58,5 +57,4 @@ bash tests/run_uddc_simd.sh
 
 回归覆盖与逐拍性能条件见 [tests/README.md](tests/README.md)，
 RTL 编写规范见 [rtl/STYLE.md](rtl/STYLE.md)，Codex 仓库规则见 [AGENTS.md](AGENTS.md)。
-所有 RTL 禁止使用结构体；解析寄存点现为 INDEX、OFFSET、LAYOUT，包头与索引合并，
-OFFSET 计算组长，LAYOUT 定位组窗口，EXTRACT 使用八个分档窗口按对提取差分。
+所有 RTL 禁止使用结构体。S1 只译码一次索引，位宽随数据同步寄存到 S3。S3 对齐窗口并计算组内偏移，S4 按对提取差分。

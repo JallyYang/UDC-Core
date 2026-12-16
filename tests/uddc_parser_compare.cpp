@@ -103,6 +103,7 @@ int main(int argc,char **argv) {
         }
         unit_id++;
     }
+    const size_t directed=requests.size();
     for (unsigned format : {8u, 9u, 14u}) {
         requests.push_back(layout_request(false, format));
         requests.push_back(layout_request(true, format));
@@ -139,71 +140,106 @@ int main(int argc,char **argv) {
         expected_result.push_back(value);
     }
     d.reference_valid=0;
-    std::array<std::deque<size_t>,8> outputs;
-    std::array<Result,8> held{};
-    std::array<bool,8> stalled{};
-    std::array<std::array<bool,32>,8> result_sent{};
-    std::array<int,8> suppressed{};
-    auto read_result=[&](int i){
-        Result value{};value.format=(d.m_fmt>>(i*4))&15;value.decor=(d.m_decor>>i)&1;
-        value.size=(d.m_size>>(i*7))&127;value.error=(d.m_error>>i)&1;value.id=(d.m_unit_id>>(i*4))&15;value.package=(d.m_pkg_id>>i)&1;
-        for(int j=0;j<16;j++)value.samples[j]=d.m_samples[i*16+j];
+    auto read_result=[&]{
+        Result value{};
+        value.format=d.m_fmt; value.decor=d.m_decor; value.size=d.m_size;
+        value.error=d.m_error; value.id=d.m_unit_id; value.package=d.m_pkg_id;
+        for(int j=0;j<16;j++) value.samples[j]=d.m_samples[j];
         return value;
     };
+
+    // Alternate package direction, window widths, anchors and C3 pair masks.
+    // Check a bubble-free stream and a full pipeline with a stalled output.
+    for (int stall : {0, 24}) {
+        size_t sent=0;
+        size_t received=0;
+        constexpr size_t count=32;
+        for(int cycle=0;cycle<stall+int(count)+8;cycle++){
+            d.clk=0;
+            d.s_valid=sent<count;
+            if(d.s_valid) drive(requests[directed+sent]);
+            d.m_ready=cycle>=stall;
+            d.eval();
+            if(stall && cycle==stall && (sent!=10 || d.s_ready)){
+                std::cerr<<"Five two-entry queues must fill and block input\n";
+                return 1;
+            }
+            if(d.s_valid && d.s_ready) ++sent;
+            bool due=cycle>=5 && received<count;
+            if(bool(d.m_valid)!=due || (due && !(read_result()==expected_result[directed+received]))){
+                std::cerr<<"Parser latency/order/width mismatch cycle="<<cycle<<" stall="<<stall<<"\n";
+                return 1;
+            }
+            if(d.m_valid && d.m_ready) ++received;
+            d.clk=1; d.eval();
+        }
+        if(received!=count) return 1;
+    }
+
+    std::deque<size_t> outputs;
+    Result held{};
+    bool stalled=false;
+    std::array<bool,32> result_sent{};
+    int suppressed=0;
     size_t next=0;
-    unsigned accepted=0;
     bool pending=false;
     int idle=0;
     for(int cycle=0;cycle<200000;cycle++){
         d.clk=0;
-        if(!pending && next<requests.size() && random()%4){pending=true;accepted=0;}
-        if(pending)drive(requests[next]);
-        d.s_valid=pending?255u^accepted:0;d.m_ready=random()&255;d.eval();
-        for(int i=0;i<8;i++){
-            if((d.s_valid&d.s_ready)&(1u<<i)){
-                accepted|=1u<<i;
-                const Request& request=requests[next];
-                int tag=request.id*2+request.package;
-                if(expected_done[next]){
-                    if(result_sent[i][tag]) suppressed[i]++;
-                    else outputs[i].push_back(next);
-                    result_sent[i][tag]=true;
-                }
-                if(request.final) result_sent[i][tag]=false;
+        if(!pending && next<requests.size() && random()%4) pending=true;
+        if(pending) drive(requests[next]);
+        d.s_valid=pending;
+        d.m_ready=random()&1;
+        d.eval();
+        if(d.s_valid && d.s_ready){
+            const Request& request=requests[next];
+            int tag=request.id*2+request.package;
+            if(expected_done[next]){
+                if(result_sent[tag]) ++suppressed;
+                else outputs.push_back(next);
+                result_sent[tag]=true;
             }
-            Result value=read_result(i);
-            if(stalled[i] && (!(d.m_valid&(1u<<i)) || !(held[i]==value))){std::cerr<<"Unstable parser output\n";return 1;}
-            stalled[i]=(d.m_valid&(1u<<i)) && !(d.m_ready&(1u<<i));held[i]=value;
-            if((d.m_valid&d.m_ready)&(1u<<i)){
-                if(outputs[i].empty()){
-                    std::cerr<<"Unexpected parser output mode="<<i<<" cycle="<<cycle<<"\n";
-                    return 1;
-                }
-                size_t request=outputs[i].front();
-                if(!(value==expected_result[request])){
-                    std::cerr<<"Parser payload mismatch mode="<<i<<" cycle="<<cycle
-                             <<" request="<<request<<"\n";
-                    const auto& expected=expected_result[request];
-                    std::cerr<<"fmt "<<value.format<<"/"<<expected.format
-                             <<" size "<<value.size<<"/"<<expected.size
-                             <<" error "<<value.error<<"/"<<expected.error
-                             <<" unit "<<value.id<<"/"<<expected.id
-                             <<" pkg "<<value.package<<"/"<<expected.package
-                             <<" decor "<<value.decor<<"/"<<expected.decor
-                             <<" samples_equal "<<(value.samples==expected.samples)<<"\n";
-                    return 1;
-                }
-                outputs[i].pop_front();
-            }
+            if(request.final) result_sent[tag]=false;
+            ++next;
+            pending=false;
         }
-        if(pending && accepted==255){next++;pending=false;}
-        d.clk=1;d.eval();
-        bool complete=next==requests.size();
-        for(int i=0;i<8;i++)complete&=outputs[i].empty();
-        if(complete && ++idle==10)break;
-        if(!complete)idle=0;
+        Result value=read_result();
+        if(stalled && (!d.m_valid || !(held==value))){
+            std::cerr<<"Unstable parser output\n";
+            return 1;
+        }
+        stalled=d.m_valid && !d.m_ready;
+        held=value;
+        if(d.m_valid && d.m_ready){
+            if(outputs.empty()){
+                std::cerr<<"Unexpected parser output cycle="<<cycle<<"\n";
+                return 1;
+            }
+            size_t request=outputs.front();
+            if(!(value==expected_result[request])){
+                const auto& expected=expected_result[request];
+                std::cerr<<"Parser payload mismatch cycle="<<cycle<<" request="<<request
+                         <<" fmt "<<value.format<<"/"<<expected.format
+                         <<" size "<<value.size<<"/"<<expected.size
+                         <<" error "<<value.error<<"/"<<expected.error
+                         <<" unit "<<value.id<<"/"<<expected.id
+                         <<" pkg "<<value.package<<"/"<<expected.package
+                         <<" decor "<<value.decor<<"/"<<expected.decor
+                         <<" samples_equal "<<(value.samples==expected.samples)<<"\n";
+                return 1;
+            }
+            outputs.pop_front();
+        }
+        d.clk=1; d.eval();
+        if(next==requests.size() && outputs.empty()){
+            if(++idle==12) break;
+        } else idle=0;
     }
-    if(idle!=10){std::cerr<<"Parser timeout\n";return 1;}
-    for(int i=0;i<8;i++)if(suppressed[i]==0){std::cerr<<"No duplicate-prefix coverage\n";return 1;}
-    std::cout<<"PASS all 8 parser register combinations: "<<requests.size()<<" snapshots each, prefix suppression/tag reuse, data/error equivalence, gaps and independent backpressure\n";
+    if(idle!=12 || next!=requests.size() || !outputs.empty() || d.m_valid){
+        std::cerr<<"Parser did not drain\n";
+        return 1;
+    }
+    if(!suppressed){std::cerr<<"No duplicate-prefix coverage\n";return 1;}
+    std::cout<<"PASS five-stage parser: "<<requests.size()<<" snapshots, 5-cycle latency, "
+             <<"full stall, width/data alignment, suppression, tag reuse and random backpressure\n";
 }

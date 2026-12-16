@@ -182,7 +182,7 @@ module uddc_delta_cal
                             localparam logic [8:0] SRC = BASE[c] + (9'(k)-9'(DEPTH))*STRIDE;
                             assign operand_by_format[fmt][POS +: WIDTH] = input_sums[SRC +: WIDTH];
                         end else if (stage_index == LAST_STAGE && COLOR && (c == 0 || c == 2)) begin : restore_color
-                            // All color formats finish prediction by S6. For
+                            // All color formats finish prediction by S7. For
                             // format 9 C2 use the upper ten of eleven green bits.
                             localparam logic [8:0] GREEN = BASE1 + 9'(k)*STRIDE +
                                 ((fmt == 9 && c == 2) ? 9'd1 : 9'd0);

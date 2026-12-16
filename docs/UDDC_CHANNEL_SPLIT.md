@@ -1,13 +1,11 @@
 # uddc_channel_split 模块详解
 
 本文对应当前 [uddc_channel_split.sv](../rtl/uddc_channel_split.sv)，先解释变量，
-再沿代码说明功能。三个可选两项缓冲的实现见
-[uddc_parse_stage.sv](../rtl/uddc_parse_stage.sv)，整机逐拍调度见
+再沿代码说明功能。各级均使用 [de_rs_reg.sv](../rtl/de_rs_reg.sv)，整机逐拍调度见
 [UDDC 解析流水说明](UDDC_PARSER_PIPELINE.md)。
 
 本模块将一份压缩数据快照解析成格式、锚点、展开后的差分和包尺寸。
-预测差分累加由后级 `uddc_delta_cal` 执行。本模块的四段数据通路使用显式组合赋值和
-`generate`，由三个独立可选寄存边界和一个固定的两项结果缓冲连接。通道、样本、分组窗口和 tag 的 `for (genvar ...)` 均放在显式 `generate/endgenerate` 区域内。
+预测差分累加由后级 `uddc_delta_cal` 执行。本模块采用固定五级流水，组合逻辑使用显式赋值和 `generate/endgenerate` 展开。
 
 ## 1. 接口变量
 
@@ -59,34 +57,38 @@ m_size_bytes            = 解析得到的某一个压缩包的字节数
 解析器直接消费数据不足的非最终快照。成功结果和最终错误通过结果接口交付。
 `m_samples` 的位置与最终 raw 相同，数值还需要经过预测累加和可选的颜色恢复。
 
-## 2. 参数、开关与内部变量
+## 2. 参数与内部变量
 
 ### 2.1 寄存边界和主要信号
 
-| 宏（默认 1） | 模块参数 | 寄存边界前完成的工作 |
-| --- | --- | --- |
-| `UDDC_PARSE_INDEX_REG` | `INDEX_REGISTERED` | 包头检查，定位每通道的索引字段 |
-| `UDDC_PARSE_OFFSET_REG` | `OFFSET_REGISTERED` | 索引合法性检查，计算各窗口的有效差分位数 |
-| `UDDC_PARSE_LAYOUT_REG` | `LAYOUT_REGISTERED` | 组长前缀和、窗口与锚点地址、包尺寸和边界检查 |
+模块仅保留 `UNIT_ID_W` 参数。每级使用独立的两项缓冲。
 
-宏设为 0 时，对应边界的 data/valid/ready 组合直通。三个宏独立；全关时仍有固定的两项结果缓冲。
+| 固定寄存级 | 寄存前完成的工作 | 每项位数（UNIT_ID_W=4） |
+| --- | --- | ---: |
+| `u_s0_find_index` | 检查包头，定位各通道索引 | 839 |
+| `u_s1_index_to_window_length` | 译码并校验索引，保存每对位宽，计算八个窗口长度 | 1079 |
+| `u_s2_cal_window_addr` | 求组长前缀和，定位窗口与锚点，检查尺寸和边界 | 1125 |
+| `u_s3_extract_window` | 对齐八个窗口，取锚点，并行计算组内偏移 | 1059 |
+| `u_s4_extract_delta` | 窗口内取差分、符号扩展、按像素排列并去重 | 530 |
 
 | 信号 | 含义 |
 | --- | --- |
-| `index_field_start[c]`、`index_strategy[c]` | 通道在 107bit 边缘索引窗口内的起点，及 global/pair 选择 |
-| `offset_index_end` | 从包边缘至索引区末尾的累计位数 |
-| `offset_group_length[slot]` | 物理窗口内实际消耗的差分位数，每项 7bit |
-| `scan_lengths[fmt][i]` | 按包方向排列的第 i 个组长，单位为 bit |
-| `group_prefix[i]` | 扫描位置 i 之前的差分总位数，末项是全包差分位数 |
-| `reverse_base` | pkg1 差分区的高地址边界，不含该位 |
-| `forward_start[i]`、`reverse_start[i]` | 分别用于 pkg0 和 pkg1 的扫描位置 i 的组低地址 |
-| `layout_anchor_start[c]` | 通道锚点在 192bit 边缘窗口内的低位地址 |
-| `layout_window_start[slot]` | 分配给物理窗口的组在快照内的低位地址 |
-| `layout_size_bytes`、`layout_error` | 包的字节数和累计解析错误 |
+| `s0_index_start[c]`、`s0_strategy[c]` | 通道在 107bit 边缘索引窗口内的起点，及 global/pair 选择 |
+| `s1_index_end` | 从包边缘至索引区末尾的累计位数 |
+| `s1_window_length[slot]` | 物理窗口内实际消耗的差分位数，每项 7bit |
+| `s2_scan_lengths[fmt][i]` | 按包方向排列的第 i 个组长，单位为 bit |
+| `s2_group_prefix[i]` | 扫描位置 i 之前的差分总位数，末项是全包差分位数 |
+| `s2_reverse_base` | pkg1 差分区的高地址边界，不含该位 |
+| `s2_forward_start[i]`、`s2_reverse_start[i]` | 分别用于 pkg0 和 pkg1 的扫描位置 i 的组低地址 |
+| `s2_anchor_start[c]` | 通道锚点在 192bit 边缘窗口内的低位地址 |
+| `s2_window_addr[slot]` | 分配给物理窗口的组在快照内的低位地址 |
+| `s2_size_bytes`、`s2_error` | 包的字节数和累计解析错误 |
 | `result_sent[tag]` | 对应 unit/pkg 已经交付过提前成功的结果 |
 
-快照、编号、包方向、final 和格式随各级传递。组长和组地址分别穿过 OFFSET 和 LAYOUT。
-编码位宽在使用它的组合级内从快照译出。
+S1 将位宽按物理窗口排列。`s1_pair_width[4*slot+p]` 是窗口 slot 内第 p 对的 6bit 位宽。
+窗口 0～6 各四对，窗口 7 最多八对，共 36 项。`s2_pair_width` 和 `s3_pair_width` 随同一份快照逐级寄存。
+S3 用 `s3_window_data` 和 `s3_anchors` 取代原始快照，`s3_half_offset` 保存组内起点的一半。
+位宽、编号、包方向、final、格式和错误随数据一起停顿或前进。
 
 ## 3. 格式表与通道参数
 
@@ -94,7 +96,7 @@ m_size_bytes            = 解析得到的某一个压缩包的字节数
 
 解析器的 `FORMAT_WIDTHS` 和 `FORMAT_SAMPLE_COUNTS` 分别保存各格式的通道位宽和样本数。
 两张显式位宽的常量表按格式号和通道号索引，空通道的条目为 0。
-包头的 `header_channels` 用组合 `case` 解出通道数，格式 0 和 15 对应无有效通道。
+包头的 `s0_header_channels` 用组合 `case` 解出通道数，格式 0 和 15 对应无有效通道。
 每通道先保留一个锚点，其余差分在通道内两两配对。偶数样本通道的最后一对只含一个差分。
 
 | 格式 | 通道位宽 | 每通道样本数 |
@@ -131,7 +133,7 @@ POS[c,k] = BASE[c] + k × STRIDE
 
 ### 4.1 边缘切片
 
-`header_edge` 和 `layout_edge` 分别在包头段和提取段选择边缘窗口。
+`s0_header_edge` 和 `s3_edge` 分别在包头段和提取段选择边缘窗口。
 pkg0 固定取低端 192bit。pkg1 从 32B、64B、96B 区域的高端选择一段固定的 192bit 切片。
 
 包头最多 11bit。包头加索引最多 107bit，例如四通道 8bit 格式使用 pair 策略时占
@@ -148,8 +150,8 @@ pkg0 从窗口低端依次定位字段，pkg1 从窗口高端依次定位字段�
 先确定完整区域及当前可用边界：
 
 ```text
-header_region_bits    = 按 CBMD 译码得到 256、512 或 768
-header_available_bits = min(s_available_bytes × 8, header_region_bits)
+s0_region_bits_next    = 按 CBMD 译码得到 256、512 或 768
+s0_available_bits_next = min(s_available_bytes × 8, s0_region_bits_next)
 ```
 
 合法DIC模式：CBMD1为32B，CBMD2～4为64B，CBMD5为96B。
@@ -168,7 +170,7 @@ pkg1 必须等完整区域到齐。96B 区域只收到 32B 时，低 32B 的末�
 ```
 
 头部总长为`7+通道数`bit。格式0和15使解析失败。
-`header_size_bits` 保存包头位数，也是索引相对包边缘的起点。所有 `header_*` 仍是组合结果。
+`s0_header_size_bits` 保存包头位数，也是索引相对包边缘的起点。所有 `s0_header_*` 仍是组合结果。
 
 ### 5.2 各通道索引译码
 
@@ -176,7 +178,7 @@ pkg1 必须等完整区域到齐。96B 区域只收到 32B 时，低 32B 的末�
 
 ```systemverilog
 index_width = sample_width == 32 ? 5 : (sample_width >= 16 ? 4 : 3);
-index_count = header_strategy[channel] ? sample_count / 2 : 1;
+index_count = s0_strategy_next[channel] ? sample_count / 2 : 1;
 ```
 
 | 策略 | 含义 |
@@ -206,10 +208,10 @@ index_count = header_strategy[channel] ? sample_count / 2 : 1;
 24bit通道用4bit索引，索引15表示完整24bit，并不是16bit。
 
 各通道先独立计算索引区长度，再对长度求和得到各通道的起点。
-INDEX 保存四个 7bit 字段起点和四个策略位，编码索引本身在快照内。
-pkg0 索引末尾越过当前前缀时置 `index_next_error`。下一段按有效对检查每个索引。
+S0 保存四个 7bit 字段起点和四个策略位，编码索引本身在快照内。
+pkg0 索引末尾越过当前前缀时置 `s0_error_next`。下一段按有效对检查每个索引。
 
-## 6. OFFSET 计算分组长度
+## 6. S1 计算分组长度
 
 `GROUP_PAIR_BEGIN[fmt][g]` 按码流顺序给出组 g 的起始对号，相邻边界之差为组内对数。
 配对和分组均不跨通道。下表每个加数是一组的对数，× 表示相同分法重复的通道数。
@@ -234,43 +236,47 @@ pkg0 索引末尾越过当前前缀时置 `index_next_error`。下一段按有�
 `GROUP_WINDOW[fmt][g]` 把逻辑组接到编号 0～7 的物理窗口，宽度依次为 96、80、72、72、64、64、64、64bit。
 例如格式 8 的首组最多消耗 4×24=96bit，24bit 通道的末组含单尾，最多消耗 3×24=72bit。
 各格式映射在展开时固定，运行时按格式选择。完整对贡献 2w，单尾贡献 w，其中 w 为实际编码位宽。
-`bad_index` 将非法有效索引随 OFFSET 错误位传递。每个窗口的组长独立求和，空组长为零。
+`s1_invalid` 的归约结果并入 `s1_error_next`。每个窗口的组长独立求和，空组长为零。
 普通路径最多四对，两两相加后合并。只有格式 11 的 C3 在窗口 7 使用八对。
 该通道合法索引为 0 或 1。取选择 global 或 pair 后的 `b[p] = (code[p] == 1)`，
 前七对每个非零索引贡献 4bit，末对贡献 2bit。7:3 计数器生成 3bit 的 count，
 组长为 `{2'b00,count,b[7],1'b0}`。非法索引仍由原检查路径报错。
 
-## 7. LAYOUT 定位与检查
+## 7. S2 定位与检查
 
 从各包的差分区边缘向内扫描。两个方向都按通道号递增处理，pkg0 在通道内按逻辑组号递增，
 pkg1 在通道内按逻辑组号递减。记 H 为包头、索引和所有锚点的总位数，R 为 CBMD 指定的区域位数。
 两个方向共用距离为 1、2、4 的前缀网络。P[i] 是本次扫描前 i 组的总位数，P[0] 为零。
 
-| 包 | 扫描位置 i 对应的地址区间（左闭右开） | 送给 EXTRACT 的低地址 |
+| 包 | 扫描位置 i 对应的地址区间（左闭右开） | 送给 S3 的低地址 |
 | --- | --- | --- |
 | pkg0 | `[H + P[i], H + P[i+1])` | `H + P[i]` |
-| pkg1 | `[R - H - P[i+1], R - H - P[i])` | `reverse_base - P[i+1]` |
+| pkg1 | `[R - H - P[i+1], R - H - P[i])` | `s2_reverse_base - P[i+1]` |
 
-`reverse_base = R - H` 与前缀求和并行计算。pkg1 从高端开始，计算低地址时要计入当前组长。
+`s2_reverse_base = R - H` 与前缀求和并行计算。pkg1 从高端开始，计算低地址时要计入当前组长。
 若某通道的首尾逻辑组号分别为 lo 和 hi（均含），逻辑组 g 在 pkg1 中的扫描位置为
 `MIRROR = lo + hi - g`。组号由分组表在展开时确定。输入按此位置排列，输出再将低地址送回
 原逻辑组的 `GROUP_WINDOW` 物理窗口。无效窗口的组长与地址均为零。
 
 例如格式 10 的四个通道各有两组。pkg0 扫描 G0、G1、G2、G3、G4、G5、G6、G7，
-pkg1 扫描 G1、G0、G3、G2、G5、G4、G7、G6。pkg1 的 G0 使用 `reverse_base - P[2]`，
-G1 使用 `reverse_base - P[1]`，因此从低地址读到的仍是 G0、G1。
+pkg1 扫描 G1、G0、G3、G2、G5、G4、G7、G6。pkg1 的 G0 使用 `s2_reverse_base - P[2]`，
+G1 使用 `s2_reverse_base - P[1]`，因此从低地址读到的仍是 G0、G1。
 
 两种顺序的 P[8] 相同。包总位数为 H + P[8]，检查区域和有效前缀边界后向上取整到字节。
 锚点按各通道样本位宽单独在边缘定位。
 
-## 8. EXTRACT 组窗口与固定切片
+## 8. S3 提取窗口与 S4 提取差分
 
 `extract_window` 用组首地址高位选择相邻的 32bit 字，再按低 5 位对齐。
 64bit 窗口选择三个字，72/80/96bit 窗口选择四个字。超出快照高端的邻字补零。
-同一组所有对共享这个已对齐窗口。EXTRACT 重新从边缘索引译出 w，
-用 6bit 前缀网络累加入选对之前的 w。单尾只能在最后，所有前驱都是完整对，
-所以 `local_start = 2 × Σ w[0:p)`，最低位固定为 0。四对用两级，八对用三级。
+S3 将窗口依次写入 576bit 总线，低位起点为 0、96、176、248、320、384、448、512。
+同时提取四路 32bit 锚点，并用 6bit 前缀网络累加每对之前的位宽 w。单尾只会出现在末对，
+所以 `local_start = 2 × Σ w[0:p)`，最低位固定为 0。四对用两层，八对用三层。
 组首绝对地址可以为奇数。窗口可以重叠，实际使用的位由索引确定。
+
+S4 从 S3 队首读取窗口和位宽。第 0 对起点为 0，第 1 对为首对位宽的两倍。
+对 p≥2，起点为 `2 × s3_half_offset[2*slot+p-2]`，共需寄存 20×6bit。
+先按起点从窗口取一对，再按 w 分开两个成员。
 
 一对共享低 w 位掩码。每个成员独立取第 w−1 位作为填充值，保留低 w 位，
 其余位复制符号。w=0 时掩码和填充值均为零，w=32 时所有位原样保留。
@@ -305,10 +311,10 @@ G1 使用 `reverse_base - P[1]`，因此从低地址读到的仍是 G0、G1。
 ## 10. 快照消费与结果去重
 
 ```systemverilog
-snapshot_tag = {layout_unit_id, layout_package_id};
-emit_result = (!parsed_error || layout_final_snapshot) && !result_sent[snapshot_tag];
-layout_ready = !emit_result || output_ready;
-snapshot_consumed = layout_valid && layout_ready;
+snapshot_tag = {s3_unit_id, s3_package_id};
+emit_result = (!s3_error || s3_final_snapshot) && !result_sent[snapshot_tag];
+s3_ready = !emit_result || s4_input_ready;
+snapshot_consumed = s3_valid && s3_ready;
 ```
 
 | 当前快照 | 新解析结果 |
@@ -353,7 +359,7 @@ pkg1最终快照入队后，输入缓存下一拍即可复用，队列副本不�
 
 ## 11. 反压与复位
 
-每个开启的可选寄存级实例化 `de_rs_reg`，容量两项，最小延迟一拍：
+五级均实例化 `de_rs_reg`，每级容量两项，最小延迟一拍。
 
 ```text
 s_ready = 本级占用数 < 2;
@@ -361,13 +367,12 @@ s_ready = 本级占用数 < 2;
 
 ready仅依赖本地计数，不再组合依赖下游ready。占用一项时可同拍入队和出队；
 占用两项时即使本拍出队也不入队，下一拍恢复接收。反压时保持队首有效及全部字段。
-寄存点关闭后data、valid向前组合传递，ready向后组合传递。
 
 固定结果缓冲的等效控制为：
 
 ```text
-output_ready = 结果队列占用数 < 2;
-layout_ready = !emit_result || output_ready;
+s4_input_ready = 结果队列占用数 < 2;
+s3_ready = !emit_result || s4_input_ready;
 ```
 
 需要输出新结果的快照必须等待结果缓冲可接收；不足或重复前缀可以直接消费。
@@ -382,17 +387,16 @@ layout_ready = !emit_result || output_ready;
 
 ## 12. 单份快照的逐拍行为
 
-以本模块输入请求握手的时钟沿为第0拍，三个寄存点全开、无反压：
+以本模块输入请求握手的时钟沿为第 0 拍，无反压时各级按下表推进。
 
 | 时钟沿 | 当前快照处理 |
 | --- | --- |
-| 第0拍 | 包头与索引解析完成，写INDEX寄存器 |
-| 第1拍 | 译码索引、计算组长，写OFFSET寄存器 |
-| 第2拍 | 组长前缀和、定位及检查，写LAYOUT寄存器 |
-| 第3拍 | 提取样本并消费快照；需要输出时写固定结果缓冲 |
-| 第4拍 | 下游最早在该沿接收结果 |
-
-三个全关时，需要交付结果的请求在第0拍直接写结果缓冲，下游最早第1拍接收。
+| 第0拍 | S0 寄存包头与索引位置 |
+| 第1拍 | S1 寄存译码位宽和窗口长度 |
+| 第2拍 | S2 寄存窗口和锚点地址、检查结果及位宽 |
+| 第3拍 | S3 寄存对齐窗口、锚点、组内偏移和位宽 |
+| 第4拍 | 消费 S3 队首，需要输出时写 S4 结果缓冲 |
+| 第5拍 | 下游最早在该沿接收结果 |
 有反压时各阶段可以停顿；不能把这些周期视为任意输入条件下的最大延迟承诺。
 
 ## 13. 首32B启动、连续快照重叠
@@ -405,12 +409,13 @@ layout_ready = !emit_result || output_ready;
 | T1 | 32B包头/索引；输入累计64B |
 | T2 | 32B计算组长；64B包头/索引；输入累计96B；最终快照入队后调度转PKG1 |
 | T3 | 32B定位组窗口；64B计算组长；96B包头/索引；pkg1请求入队后调度转CTX |
-| T4 | 消费不足的32B快照；64B定位组窗口；96B计算组长；pkg1包头/索引 |
-| T5 | 64B成功，输出pkg0解析结果并置去重位；96B定位组窗口；pkg1计算组长 |
-| T6 | 96B最终快照重复，不再输出并清除去重位；pkg1定位组窗口 |
-| T7 | pkg1解析结果写入固定结果缓冲 |
+| T4 | 32B 提取窗口，64B 定位窗口，96B 计算组长，pkg1 定位索引 |
+| T5 | 消费不足的 32B 快照，64B 提取窗口，96B 定位窗口，pkg1 计算组长 |
+| T6 | 64B 成功写入 S4 并置去重位，96B 提取窗口，pkg1 定位窗口 |
+| T7 | 96B 最终快照重复，清去重位，pkg1 提取窗口 |
+| T8 | pkg1 的解析结果写入 S4 |
 
-随后 pkg1 通过分段预测累加、S7 可选颜色恢复及 REG OUT，当前默认配置整个unit在T13首拍输出。
+随后 pkg1 通过分段预测累加、S8 可选颜色恢复及 REG OUT，整个 unit 在 T14 输出首拍。
 T0起点与上一节不同，上一节第0拍是解析器请求握手，不是外部首拍输入。
 
 当前每份快照独立解析：64B快照会重新解析自己的包头和索引，前一份快照的中间字段
@@ -432,5 +437,5 @@ pkg1从区域高端读取，仍要等完整区域到齐后调度。
 - 功能变化导致单快照或整机逐拍表、延迟及测试条件改变。
 
 修改时先核对变量含义，再更新行为、例子、逐拍表、测试入口和代码注释；
-必须区分默认配置、全关配置与历史结果。规则见[AGENTS.md](../AGENTS.md)。
+区分当前配置与历史结果。规则见 [AGENTS.md](../AGENTS.md)。
 周期仿真与RTL结构分析不替代真实TSMC7工艺库下的综合和时序签核。

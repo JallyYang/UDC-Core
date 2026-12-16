@@ -69,21 +69,20 @@ payload_o = oetf_pipe_data[oetf_pipe_rd]
 | 独立 `udc_enc_delta` / `udc_enc_index_sel` | 差分 / 索引计算结果及完整关联字段 |
 | 独立 `udc_enc_candidate_sel` | 最终候选输出；配对比较所需原始候选仍单独保存 |
 | `uddc_dec_split` | 两项前缀快照，含768bit区域、编号、包号、CBMD、有效长度及final |
-| `uddc_parse_stage` | 三个可选解析边界；开关关闭时仍组合直通 |
-| `uddc_channel_split` | 固定解析结果队列，保存每包首份成功结果或最终错误 |
+| `uddc_channel_split` | S0～S4 五个固定两项缓冲，S4 保存每包首份成功结果或最终错误 |
 | `uddc_delta_cal` | 距离1/2/4/8的四个计算级，每级各有两项结果缓存 |
-| `uddc_correlation` | 输出寄存配置开启时使用；核心中的配置为组合旁路 |
+| `uddc_correlation` | 独立模块开启输出寄存时使用，当前核心在 S8 恢复颜色 |
 | `uddc_reconstruct_pixel` / `uddc_clear_recon` | 像素重排后的半单元 / Clear恢复的完整单元及编号 |
 
 `udc_enc_pk`、`uddc_package_out` 的 `UNIT_SLOTS` 项顺序队列和按slot缓存不改成两项：
 它们负责单元生命周期、结果关联和按序输出。半包累积状态、位图、计数器和FSM也不作为
-传输寄存器替换。可选解析边界及颜色恢复的组合配置保留，关闭时不实例化打拍模块。
+传输寄存器替换。
 
 流式解码调度在最终快照**进入本地两项队列**后推进包状态，pkg1最终快照入队后推进
 单元调度并释放输入缓存，下一拍可复用。队列中的快照已经复制完整字段，可以随后由解析器消费；
 下游编号由独立 `unit_live` 保留到最终输出retire。同编号新unit可先缓存在输入侧，但其context
 须等旧unit退休后交付，旧retire不释放新输入。单扇区在CTX同时提交完整pkg0快照后直接转PKG1。
-解析寄存点全关时仍按最终快照入队推进调度，解析器按包去重。
+S3 队首握手时按包去重，S4 只接收需要交付的结果。
 
 两项容量改变反压传播和恢复行为，但不新增无阻塞流水级。无阻塞逐拍表见
 [UDC](UDC_STREAMING.md)、[UDDC](UDDC_PARSER_PIPELINE.md)。面积、输出选择mux时序和
@@ -96,7 +95,7 @@ bash tests/run_de_rs_reg.sh
 bash tests/run_udc_legacy.sh
 bash tests/run_udc_stream.sh
 bash tests/run_uddc.sh
-UDDC_PARSE_OFFSET_REG=0 UDDC_PARSE_INDEX_REG=0 UDDC_PARSE_LAYOUT_REG=0 bash tests/run_uddc.sh
+UDDC_TEST_SLOTS=8 bash tests/run_uddc.sh
 bash tests/run_uddc_parser.sh
 python3 tests/check_rtl_style.py
 ```
@@ -104,4 +103,4 @@ python3 tests/check_rtl_style.py
 公共模块使用独立队列模型检查两个NORST选项、1/32/256/1024bit位宽、4万拍、空满边界、
 满且出队时拒绝输入、持续同时读写、数据顺序、反压稳定、异步复位及ready组合隔离。
 旧64B编码路径以 `eb71130` 为逐包参考，当前32B核心以 `b732757` 为整核参考；
-解析器八组合和解码核心继续使用独立字段参考及定向周期验证。
+五级解析器和解码核心继续使用独立字段参考及定向周期验证。

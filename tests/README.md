@@ -24,31 +24,22 @@ bash tests/run_udc_legacy.sh
 ## UDDC 核心
 
 ```bash
-# 默认三个解析寄存点全开
+# 五级固定解析流水，分别测试 4 和 8 slot
 bash tests/run_uddc.sh
+UDDC_TEST_SLOTS=8 bash tests/run_uddc.sh
 
-# 三个寄存点全部组合旁路
-UDDC_PARSE_OFFSET_REG=0 UDDC_PARSE_INDEX_REG=0 UDDC_PARSE_LAYOUT_REG=0 \
-  bash tests/run_uddc.sh
-
-# 独立解析器八种寄存组合
+# 独立解析器
 bash tests/run_uddc_parser.sh
 
 # 分段进位与四级预测、颜色恢复
 bash tests/run_uddc_simd.sh
 ```
 
-`UDDC_PARSE_OFFSET_REG`、`UDDC_PARSE_INDEX_REG`、`UDDC_PARSE_LAYOUT_REG`
-均为0/1，默认1，脚本将它们作为同名编译宏传入。所有配置均检查功能、首拍延迟和空拍上限。
-以全关为基准，每开启一个寄存点，定向 DIC 用例的首拍和 Clear 转 DIC 的空拍上限各增加一拍。
-三个可选寄存点依次对应索引定位后、组长计算后、窗口定位及边界检查后。
-固定结果级始终保留。所有开启的边界及结果级使用两项 `de_rs_reg`，
-最小延迟仍一拍，ready仅由本地占用决定。
-原 `UDDC_PARSE_HEADER_REG` 已更名为 `UDDC_PARSE_OFFSET_REG`。
+S0～S4 各使用一个两项 `de_rs_reg`，每级最小延迟一拍，输入 ready 仅由本地占用决定。
 
 `UDDC_TEST_BUILD_DIR` 可复用构建目录，`UDDC_TEST_JOBS` 控制并行数（默认4）。
 核心默认参数为8 slot，回归默认使用4 slot；可设 `UDDC_TEST_SLOTS=8` 验证另一配置。
-`UDDC_PARSER_BUILD_DIR` 指定八组合测试的构建目录，`UDDC_SIMD_BUILD_DIR` 指定分段加法测试的构建目录。
+`UDDC_PARSER_BUILD_DIR` 指定解析器测试的构建目录，`UDDC_SIMD_BUILD_DIR` 指定分段加法测试的构建目录。
 
 `uddc_generate.py` 生成908个确定性 unit，覆盖全部14种格式、全部CBMD模式、
 符号差分、颜色恢复、保留位错误及两种包方向的 >64B 包。
@@ -74,10 +65,10 @@ bash tests/run_uddc_simd.sh
 每份快照独立解析。数据不足的非最终快照直接消费，成功结果或最终错误按
 `{unit_id,pkg_id}` 去重。即使提前成功，也要提交最终快照清理状态。
 
-`uddc_parser_compare.cpp` 对八种寄存组合分别比较4192份快照，以提交 `66e10f3`
+`uddc_parser_compare.cpp` 对五级流水比较4192份快照，以提交 `66e10f3`
 的解析器为逐快照参考，再用测试端的去重模型确定应输出的结果。
-检查字段、尺寸、tag、最终错误、重复成功抑制、final清理、tag重用、输入空拍及各配置
-独立的随机输出反压。八种寄存组合均检查重复前缀抑制。
+检查字段、尺寸、tag、最终错误、重复成功抑制、final 清理、tag 重用、输入空拍及随机输出反压。
+另用 32 个连续请求分别测试无阻塞和 24 拍输出反压，检查五拍延迟、十项容量及位宽与数据对齐。
 两种包方向都与参考逐快照比对，覆盖固定包头、局部索引和锚点窗口，以及按像素排列的锚点和差分。测试端将独立参考输出的锚点、平面差分重新交织后逐位比较。定向格式8快照覆盖两种方向、96bit跨四字窗口、零组长与72bit单尾组。
 格式9用两种包方向检查各通道内不等长的 3/3/2 组及物理窗口映射，格式14检查仅七个有效组时的双向定位。
 格式 11 在两个包方向各遍历 256 种 C3 有效索引组合，另检查非法窄通道索引。
@@ -98,19 +89,19 @@ bash tests/run_uddc_simd.sh
 
 以下首拍以第一拍输入握手T0为起点，假定无前序排队、输入连续、输出ready恒1。
 
-| 工作负载 | 默认全开：首拍/末拍 | 全关：首拍/末拍 | 首拍后空拍 |
-| --- | --- | --- | --- |
-| 单扇区DIC，128 unit | T11/T14 | T8/T11 | 两配置均0 |
-| 96B边界64B/20B，128 unit | T13/T16 | T10/T13 | 两配置均0 |
-| 反向边界20B/64B，128 unit | T13/T16 | T10/T13 | 两配置均0 |
-| 混合DIC，1025 unit | T13/T16（首unit） | T10/T13（首unit） | 两配置均0 |
-| pkg0>64B，128 unit | T13/T16 | T10/T13 | 两配置均0 |
-| 最终坏头，1 unit | T13/T16 | T10/T13 | 两配置均0 |
-| Clear开头后接DIC，128 unit | T4/T7（Clear） | T4/T7（Clear） | 全开6，全关3 |
+| 工作负载 | 首拍 / 末拍 | 首拍后空拍 |
+| --- | --- | ---: |
+| 单扇区 DIC，128 unit | T12 / T15 | 0 |
+| 96B 边界 64B/20B，128 unit | T14 / T17 | 0 |
+| 反向边界 20B/64B，128 unit | T14 / T17 | 0 |
+| 混合 DIC，1025 unit | T14 / T17（首 unit） | 0 |
+| pkg0>64B，128 unit | T14 / T17 | 0 |
+| 最终坏头，1 unit | T14 / T17 | 0 |
+| Clear 开头后接 DIC，128 unit | T4 / T7（Clear） | 7 |
 
 `run_uddc_simd.sh` 用独立的逐位进位模型检查所有 256 种进位控制，每种 64 次加法。
 它还在不受压缩包容量限制的情况下连续输入 3584 个向量，覆盖 14 种格式、两种 decor 设置、
-全一、回绕、符号位和随机输入。Python 模型逐样本预测后才恢复颜色。RTL 在 S7 选择距离 8 累加、
+全一、回绕、符号位和随机输入。Python 模型逐样本预测后才恢复颜色。RTL 在 S8 选择距离 8 累加、
 颜色恢复或透传。单元测试检查四级延迟，独立 REG OUT 的时序和反压由整机回归覆盖。
 独立 `uddc_correlation` 保留平面接口，不在当前核心路径中。
 
