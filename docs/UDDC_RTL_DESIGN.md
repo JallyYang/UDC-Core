@@ -234,6 +234,8 @@ P0 可以依次送 32、64、96 B，也可以因队列满或前一单元占用�
 
 ### 4.1　用同一张表生成 S1、S2、S4 的连线
 
+对应 [map_format](../rtl/uddc_channel_split.sv#L375-L458) 和 [prediction_format](../rtl/uddc_delta_cal.sv#L161-L196)。从输出位号反查对号、组号、窗口地址及累加源，可对照[联合记忆网络](UDDC_SPLIT_DELTA_MAP.md)。
+
 1. f=0、15 无效。其余格式满足 `Σ W[c]×n[c]=512`。每通道 k=0 存 anchor，k=1 至 n−1 存 delta。每两个相邻 delta 共用一个索引宽度。通道 c 有 `J[c]=floor(n[c]/2)` 个 pair，其全局 pair 起点为 `F[c]=Σ(i<c) J[i]`。
 2. 逻辑组 g 的全局 pair 为 `[G[g],G[g+1])`。若相等，该组不占用，长度、窗口地址、路由宽度清零。否则找唯一满足 `F[c] ≤ G[g] < F[c]+J[c]` 的 c。组不会跨通道。窗口 s=T[g]。一个格式内 T 为排列，八个目的唯一。
 3. 对组内第 h 个 pair，若 `G[g]+h < G[g+1]`，通道内编号 `j=G[g]+h-F[c]`，第一个样本 `k=1+2j`。当 `k+1==n[c]` 时仅有 k，标 single=1。否则还写 k+1。未用的 h 送宽度 0、single=0。

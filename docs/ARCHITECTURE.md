@@ -1,8 +1,8 @@
 # UDC / UDDC 微架构、接口、性能与错误处理
 
 UDC 采用 32B 分拍编码，UDDC 采用连续前缀解析和五级固定解析流水。逐拍细节见 [UDC 分拍编码](UDC_STREAMING.md) 和
-[UDDC 解析流水](UDDC_PARSER_PIPELINE.md)，解析器的逐函数说明见
-[channel_split 模块详解](UDDC_CHANNEL_SPLIT.md)。算法字段以
+[UDDC 解析流水](UDDC_PARSER_PIPELINE.md)，解析器的逐级说明见
+[channel_split 模块详解](UDDC_CHANNEL_SPLIT.md)。[联合记忆网络](UDDC_SPLIT_DELTA_MAP.md) 可从输出样本反查压缩位地址和预测源。算法字段以
 [DicAlgo.html](../DicAlgo.html) 为参考；工艺目标、周期行为及验证条件分别标明。
 外部核心接口保持兼容，新增握手信号仅用于解码子模块之间。
 

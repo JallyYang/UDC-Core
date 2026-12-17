@@ -72,7 +72,7 @@ payload_o = oetf_pipe_data[oetf_pipe_rd]
 | `uddc_channel_split` | S0～S4 五个固定两项缓冲，S4 保存每包首份成功结果或最终错误 |
 | `uddc_delta_cal` | 距离1/2/4/8的四个计算级，每级各有两项结果缓存 |
 | `uddc_correlation` | 独立模块开启输出寄存时使用，当前核心在 S8 恢复颜色 |
-| `uddc_reconstruct_pixel` / `uddc_clear_recon` | 像素重排后的半单元 / Clear恢复的完整单元及编号 |
+| `uddc_reconstruct_pixel` / `uddc_clear_recon` | S8 已恢复的 512 位像素与包元数据，REG OUT 只屏蔽错误并缓冲 / Clear 恢复的完整单元及编号 |
 
 `udc_enc_pk`、`uddc_package_out` 的 `UNIT_SLOTS` 项顺序队列和按slot缓存不改成两项：
 它们负责单元生命周期、结果关联和按序输出。半包累积状态、位图、计数器和FSM也不作为

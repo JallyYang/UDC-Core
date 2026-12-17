@@ -26,6 +26,8 @@ Clear 命中也等待已启动的两个 DIC 包处理完成。
 
 [UDDC 解码器 RTL 详细设计报告](docs/UDDC_RTL_DESIGN.md) 给出整机接口、逐拍状态转移、14 种格式的位级布局、S0～S8 及 REG OUT 的实现方程、双包算例和可运行的参考模型。
 
+[从压缩位到像素的联合记忆网络](docs/UDDC_SPLIT_DELTA_MAP.md) 用一个正反向包算例串起 S0～S8。按行查阅 [channel_split](docs/UDDC_SPLIT_LINES.md) 和 [delta_cal](docs/UDDC_DELTA_LINES.md) 可直接定位到 RTL。
+
 [UDDC 数据通路优化设计报告](docs/UDDC_SIMD_DESIGN.md) 说明分段进位、像素布局、S8 颜色恢复及验证结果。
 
 当前解码器统一使用流式快照调度。pkg0 从首拍 32B 启动，后续快照连续送入并去重。
