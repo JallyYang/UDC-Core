@@ -243,8 +243,8 @@ module uddc_channel_split
         endcase
     end
     assign s0_input_available_bits = {s_available_bytes, 3'b0};
-    assign s0_available_bits_next = s0_input_available_bits > s0_region_bits_next ?
-        s0_region_bits_next : s0_input_available_bits;
+    // S2 checks the received prefix and the CBMD region separately.
+    assign s0_available_bits_next = s0_input_available_bits;
 
     // Header and indexes fit in the outer 107 bits. The longest header,
     // indexes and anchors together use 179 bits of the 192-bit edge.
@@ -276,23 +276,23 @@ module uddc_channel_split
         {s0_header_edge[181], s0_header_edge[182], s0_header_edge[183], s0_header_edge[184]} :
         s0_header_edge[10:7];
     assign s0_header_size_bits = 7'd7 + 7'(s0_header_channels);
-    assign s0_header_error = s0_region_bits_next == 0 || s0_header_channels == 0 ||
-        (s_pkg_id ? s0_header_edge[191:190] != 2'b0 : s0_header_edge[1:0] != 2'b0) ||
-        (s_pkg_id ? s0_available_bits_next < s0_region_bits_next :
-                    s0_available_bits_next < 10'(s0_header_size_bits));
+    assign s0_header_error = s0_region_bits_next == 0 ||
+                             s0_header_channels == 0 ||
+                             (s_pkg_id ? s0_header_edge[191:190] != 2'b0 :
+                                         s0_header_edge[1:0] != 2'b0);
 
     // Compute each channel's index field from its length and the preceding
     // lengths. Within either package direction, index zero is at the low end.
     assign s0_header_sample_widths = FORMAT_WIDTHS[s0_format_id_next];
     assign s0_header_sample_counts = FORMAT_SAMPLE_COUNTS[s0_format_id_next];
     assign s0_index_preceding[0] = '0;
-    assign s0_index_preceding[1] = s0_index_lengths[0];
-    assign s0_index_preceding[2] = s0_index_lengths[0] + s0_index_lengths[1];
+    assign s0_index_preceding[1] = s0_index_preceding[0] + s0_index_lengths[0];
+    assign s0_index_preceding[2] = s0_index_preceding[1] + s0_index_lengths[1];
     assign s0_index_preceding[3] = s0_index_preceding[2] + s0_index_lengths[2];
-    assign s0_index_end_next = s0_header_size_bits + s0_index_preceding[2] +
-        (s0_index_lengths[2] + s0_index_lengths[3]);
-    assign s0_error_next = s0_header_error ||
-        (!s_pkg_id && 10'(s0_index_end_next) > s0_available_bits_next);
+    assign s0_index_end_next = s0_header_size_bits +
+                               s0_index_preceding[3] +
+                               s0_index_lengths[3];
+    assign s0_error_next = s0_header_error;
 
     generate
         for (genvar channel = 0; channel < 4; channel++) begin : index_channel
@@ -306,7 +306,7 @@ module uddc_channel_split
             assign sample_count = s0_header_sample_counts[channel];
             assign index_width = sample_width == 6'd32 ? 3'd5 :
                 (sample_width >= 6'd16 ? 3'd4 : 3'd3);
-            assign index_count = s0_strategy_next[channel] ? sample_count >> 1 : 7'd1;
+            assign index_count = s0_strategy_next[channel] ? sample_count >> 1 : 7'd1; // 1: pair, 0: global
             assign s0_index_lengths[channel] = sample_count == 0 ? 7'd0 :
                 index_count * 7'(index_width);
             assign start_from_edge = s0_header_size_bits + s0_index_preceding[channel];
@@ -329,9 +329,9 @@ module uddc_channel_split
         if (!s0_package_id) s1_edge_indexes = s0_region[106:0];
         else begin
             case (s0_region_bits)
-                10'd256: s1_edge_indexes = s0_region[255 -: 107];
-                10'd512: s1_edge_indexes = s0_region[511 -: 107];
-                default: s1_edge_indexes = s0_region[767 -: 107];
+                10'd256: s1_edge_indexes = s0_region[255:149];
+                10'd512: s1_edge_indexes = s0_region[511:405];
+                default: s1_edge_indexes = s0_region[767:661];
             endcase
         end
     end
@@ -500,10 +500,10 @@ module uddc_channel_split
     assign s2_anchors_end = 8'(s1_index_end) + s2_anchor_preceding[3] + 8'(s2_anchor_widths[3]);
     assign s2_used_bits = 10'(s2_anchors_end) + s2_group_prefix[8];
     assign s2_window_addr_next = s2_window_addresses[s1_format_id];
-    // The fields are contiguous. For pkg1 the header already required the
-    // complete region, so the total length also checks the low boundary.
+    // pkg0 needs its own bits. The pkg1 header sits at the far end of the region.
     assign s2_error_next = s1_error || s2_used_bits == 0 ||
-        s2_used_bits > s1_region_bits || s2_used_bits > s1_available_bits;
+                           s2_used_bits > s1_region_bits ||
+                           s1_available_bits < (s1_package_id ? s1_region_bits : s2_used_bits);
     assign s2_size_bytes_next = 7'((s2_used_bits + 10'd7) >> 3);
 
     generate

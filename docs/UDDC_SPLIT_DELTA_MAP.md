@@ -1,6 +1,6 @@
 # UDDC 联合记忆网络 · 从压缩位到像素
 
-基线 [c7c3e12](https://github.com/JallyYang/UDC-Core/commit/c7c3e12e2ed33fbe1753f8444976d9ceb132d4c7)。
+对应同一版本的 [解析器](../rtl/uddc_channel_split.sv) 和 [预测流水](../rtl/uddc_delta_cal.sv)。
 按源码读，打开 [channel_split 逐行索引 · 741 行](UDDC_SPLIT_LINES.md) 或 [delta_cal 逐行索引 · 238 行](UDDC_DELTA_LINES.md)。
 按波形读，先固定一次握手的 `(unit_id, pkg_id)`，再固定 `(通道 c, 样本 k)`。对同一标签的多份请求，还要区分有效字节数和 final。
 
@@ -66,7 +66,9 @@ flowchart TD
 
 ## 从波形判断是否丢包
 
-先定位 [S646–658](../rtl/uddc_channel_split.sv#L646-L658) 的 `snapshot_consumed`。当 s3_valid=1 时，按下表判断。若需要写入但 S4 已满，队首等待，去重位保持不变。
+先看 [S245–247](../rtl/uddc_channel_split.sv#L245-L247) 透传的前缀长度，再看 [S503–506](../rtl/uddc_channel_split.sv#L503-L506)。S0 检查 CBMD、格式和保留位，S1 检查码值，S2 才判定长度。pkg0 需要前缀覆盖包总长，pkg1 需要覆盖区域高端。两个方向都要求包总长不超过 CBMD 容量。
+
+再定位 [S646–658](../rtl/uddc_channel_split.sv#L646-L658) 的 `snapshot_consumed`。当 s3_valid=1 时，按下表判断。若需要写入但 S4 已满，队首等待，去重位保持不变。
 
 | 此前已发 | 当前快照 | 消费时写 S4 | 消费后 sent |
 |---|---|---|---|

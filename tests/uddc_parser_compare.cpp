@@ -112,6 +112,34 @@ int main(int argc,char **argv) {
         requests.push_back(layout_request(false, 11, pattern));
         requests.push_back(layout_request(true, 11, pattern));
     }
+    // A 24-byte pkg1 at the far end of a 96-byte region cannot be
+    // consumed from either prefix. Put a different, valid-looking anchor
+    // in the unavailable tail to make an early response observable.
+    Request reverse = layout_request(true, 9);
+    for (int bytes : {32, 64}) {
+        Request prefix = reverse;
+        prefix.available = bytes;
+        prefix.final = 0;
+        prefix.data[23] ^= 1u << 2;  // C0 anchor, region bit 738
+        requests.push_back(prefix);
+    }
+    requests.push_back(reverse);
+    reverse.available = 64;
+    requests.push_back(reverse);  // Incomplete final must report an error.
+
+    // The same 186-bit pkg0 fits at 24 bytes. Keep the two requests
+    // independent to check a final error followed by a successful retry.
+    for (int bytes : {23, 24}) {
+        Request forward = layout_request(false, 9);
+        forward.available = bytes;
+        requests.push_back(forward);
+    }
+    // Reporting excess bytes cannot extend the 32-byte CBMD boundary.
+    for (unsigned format : {8u, 9u}) {
+        Request excess = layout_request(false, format);
+        excess.mode = 1;
+        requests.push_back(excess);  // fmt8 needs 38 bytes, fmt9 only 24.
+    }
     // Global index 7 is illegal for format 11's 2-bit fourth channel.
     Request bad_index{};
     bad_index.mode = 1;

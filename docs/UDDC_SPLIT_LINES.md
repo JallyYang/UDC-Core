@@ -2,7 +2,7 @@
 
 [联合记忆网络](UDDC_SPLIT_DELTA_MAP.md) · [源文件](../rtl/uddc_channel_split.sv) · [另一个模块](UDDC_DELTA_LINES.md)
 
-行号基于 `c7c3e12`，点击可定位源代码。每行表格对应一个完整表达式、一组关联声明或一段展开边界。空行与闭合符随相邻语句列出。格式号使用十进制，数组从下标 0 读起。
+行号对应本版本的 `uddc_channel_split.sv`，点击可定位源代码。每行表格对应一个完整表达式、一组关联声明或一段展开边界。空行与闭合符随相邻语句列出。格式号使用十进制，数组从下标 0 读起。
 
 
 ## 模块与握手
@@ -114,7 +114,7 @@
 | [114–117](../rtl/uddc_channel_split.sv#L114-L117) | `s0_*_next` | 输入请求的 unit、方向和终态，送 670。 |
 | [118–120](../rtl/uddc_channel_split.sv#L118-L120) | `s0_region*` | 原始数据、区域总位数、已收位数三者随快照传递。 |
 | [121–125](../rtl/uddc_channel_split.sv#L121-L125) | `s0_header_*` | 包头长度、格式、颜色使能、策略、头错误。长度和头错误仅在本级合并使用。 |
-| [126–128](../rtl/uddc_channel_split.sv#L126-L128) | `s0_index_*` | 四个起点和共同末端分别用于读取索引与定位锚点。error 合并索引边界检查。 |
+| [126–128](../rtl/uddc_channel_split.sv#L126-L128) | `s0_index_*` | 四个起点和共同末端分别用于读取索引与定位锚点。error 直接传递头错误，长度由 S2 检查。 |
 | [129–134](../rtl/uddc_channel_split.sv#L129-L134) | `s0_unit_id…available_bits` | 129–131 是 S0 队首身份，132–134 是同一快照数据和边界。 |
 | [135–140](../rtl/uddc_channel_split.sv#L135-L140) | `s0_format_id…error` | 格式与 decor 继续传递，索引起点和策略供 S1 解码，末端和错误随包传播。 |
 | [141–142](../rtl/uddc_channel_split.sv#L141-L142) | `s1_pair_width_next,s1_pair_width` | 141 是组合选出的物理位宽，142 是寄存值。组长计算读前者。 |
@@ -133,7 +133,7 @@
 | [196–201](../rtl/uddc_channel_split.sv#L196-L201) | `s0/s1/s2_valid,ready` | 三对队首握手，分别连接 S0→S1、S1→S2、S2→S3。 |
 | [202–203](../rtl/uddc_channel_split.sv#L202-L203) | `emit_result,snapshot_consumed` | 是否需要响应与是否移除队首分开，重复快照可只消费。 |
 | [204–205](../rtl/uddc_channel_split.sv#L204-L205) | `result_sent,snapshot_tag` | 每个标签一位历史状态。标签拼接见 646。 |
-| [206–209](../rtl/uddc_channel_split.sv#L206-L209) | `s0_input_available_bits…channels` | 裁剪前的有效位数、192 位包头边缘和有效通道数。 |
+| [206–209](../rtl/uddc_channel_split.sv#L206-L209) | `s0_input_available_bits…channels` | 已收字节数换算的位数、192 位包头边缘和有效通道数。 |
 | [210–213](../rtl/uddc_channel_split.sv#L210-L213) | `s0_header_sample_*…preceding` | 表查 W、N，再求每通道索引长度及之前通道长度和。 |
 | [214–217](../rtl/uddc_channel_split.sv#L214-L217) | `s2_anchor_widths…used_bits` | 锚点位宽、锚点排他前缀、差分区边界及总消耗位数。 |
 | [218–219](../rtl/uddc_channel_split.sv#L218-L219) | `s3_edge,s3_sample_widths` | 锚点取数源及掩码位宽，均由 S2 队首决定。 |
@@ -150,7 +150,7 @@
 | [231–236](../rtl/uddc_channel_split.sv#L231-L236) | `s0_*_next` | 233–236 按序复制 unit、包号、final 和原区域，不依据解析成功与否修改身份。 |
 | [237–244](../rtl/uddc_channel_split.sv#L237-L244) | `s_cbmd` | 239–241 将 1、2～4、5 映射到 256、512、768 位。242 以 0 表示非法区域。 |
 | [245](../rtl/uddc_channel_split.sv#L245) | `s0_input_available_bits` | 低端拼三个零，7 位字节数无损变为 10 位位数。 |
-| [246–247](../rtl/uddc_channel_split.sv#L246-L247) | `s0_available_bits_next` | 取实际前缀与区域上限的较小值，阻止越界借用填充。 |
+| [246–247](../rtl/uddc_channel_split.sv#L246-L247) | `s0_available_bits_next` | 直接传递已收位数。区域上限独立传递，见 503–506。 |
 | [248–253](../rtl/uddc_channel_split.sv#L248-L253) | `s0_header_edge` | 最长索引末端 107，最长锚点末端 179。正向固定取低 192 位。 |
 | [254–261](../rtl/uddc_channel_split.sv#L254-L261) | `s0_header_edge` | 反向按 256、512 或 768 位区域取顶端 192 位。非法模式也落默认分支，279 行会报错。 |
 | [262](../rtl/uddc_channel_split.sv#L262) | `s0_format_id_next` | 跳过两位保留位，反向取 189:186，正向取 5:2。字段内部位序保持。 |
@@ -158,13 +158,13 @@
 | [272–274](../rtl/uddc_channel_split.sv#L272-L274) | `s0_decor_next` | 取边缘第七位，与 4、5、9、10、11 的白名单相与。其他格式置位也只会屏蔽。 |
 | [275–277](../rtl/uddc_channel_split.sv#L275-L277) | `s0_strategy_next` | 反向 C0 来自位 184，正向 C0 来自位 7。高位中未使用的策略由 310 屏蔽。 |
 | [278](../rtl/uddc_channel_split.sv#L278) | `s0_header_size_bits` | 保留位、格式、decor 合计 7 位，另加每通道一位策略。 |
-| [279](../rtl/uddc_channel_split.sv#L279) | `s0_header_error` | 拒绝零区域或零通道，继续合并下面两项。 |
-| [280](../rtl/uddc_channel_split.sv#L280) | `reserved` | 检查当前方向最外侧两位必须为零。 |
-| [281–282](../rtl/uddc_channel_split.sv#L281-L282) | `available` | 反向要求整个区域到齐，正向先要求头到齐，295 再查索引。 |
+| [279](../rtl/uddc_channel_split.sv#L279) | `s0_header_error` | 拒绝区域大小为零的非法 CBMD。 |
+| [280](../rtl/uddc_channel_split.sv#L280) | `s0_header_channels` | 通道数为零表示格式 0 或 15。 |
+| [281–282](../rtl/uddc_channel_split.sv#L281-L282) | `reserved` | 检查 pkg1 的 [191:190] 或 pkg0 的 [1:0] 是否非零。 |
 | [283–287](../rtl/uddc_channel_split.sv#L283-L287) | `FORMAT_*` | 取当前输入格式的 W 和 N，按通道并行展开。 |
 | [288–291](../rtl/uddc_channel_split.sv#L288-L291) | `s0_index_preceding` | 从零开始依次生成 0、L0、L0+L1、L0+L1+L2，均不包含自身。 |
-| [292–293](../rtl/uddc_channel_split.sv#L292-L293) | `s0_index_end_next` | 头长加前两通道和后两通道的索引长度。这是距外缘的距离。 |
-| [294–295](../rtl/uddc_channel_split.sv#L294-L295) | `s0_error_next` | 正向索引末端恰好等于可用位数仍合法。反向已检查全区域。 |
+| [292–294](../rtl/uddc_channel_split.sv#L292-L294) | `s0_index_end_next` | 头长加 C3 之前的累计长度，再加 C3 自身索引长度。结果是距外缘的距离。 |
+| [295](../rtl/uddc_channel_split.sv#L295) | `s0_error_next` | 只传递 s0_header_error。S2 的总长包含包头和所有索引。 |
 | [296–304](../rtl/uddc_channel_split.sv#L296-L304) | `index_channel` | 展开四套组合逻辑。299–302 分别保存 W、N、索引宽度和数量，303–304 区分外缘距离与窗口坐标。 |
 | [305–306](../rtl/uddc_channel_split.sv#L305-L306) | `sample_width,sample_count` | 取当前通道的 W、N，包括空通道的零值。 |
 | [307–308](../rtl/uddc_channel_split.sv#L307-L308) | `index_width` | W=32 用 5 位，16 或 24 用 4 位，其余用 3 位。 |
@@ -181,7 +181,7 @@
 | [322–323](../rtl/uddc_channel_split.sv#L322-L323) | `s1_widths,s1_invalid` | 通道号、通道内对号二维索引。每项一个 6 位宽度及一个非法标志。 |
 | [324–325](../rtl/uddc_channel_split.sv#L324-L325) | `s1_routed_*` | 为各格式预接物理位宽和单尾标志，运行时选择见 457–458。 |
 | [326–327](../rtl/uddc_channel_split.sv#L326-L327) | `s1_error_next` | 所有有效对的非法位做归约或，再并入 S0 的错误。 |
-| [328–337](../rtl/uddc_channel_split.sv#L328-L337) | `s1_edge_indexes` | 329 取正向低 107 位。332–334 从对应区域最高位向下取 107 位，与 313 同一坐标系。 |
+| [328–337](../rtl/uddc_channel_split.sv#L328-L337) | `s1_edge_indexes` | 329 取正向低 107 位。332–334 分别选 [255:149]、[511:405]、[767:661]，均与 313 使用同一局部坐标。 |
 | [338–341](../rtl/uddc_channel_split.sv#L338-L341) | `MAX_PAIRS` | C0 最多 32 对、C1 最多 16 对、C2 和 C3 最多 8 对，超出部分静态裁去。 |
 | [342–345](../rtl/uddc_channel_split.sv#L342-L345) | `field` | 342–344 给出 W、码宽和全一码。160 位可容纳最宽形式的 32×5 位选择器。 |
 | [346–347](../rtl/uddc_channel_split.sv#L346-L347) | `sample_width,index_bits` | 用 S0 队首格式重建码宽，必须与 307–308 相同。 |
@@ -239,7 +239,7 @@
 | [500](../rtl/uddc_channel_split.sv#L500) | `s2_anchors_end` | 索引末端加全部锚点位数，记为 H。8 位能覆盖最大 179。 |
 | [501](../rtl/uddc_channel_split.sv#L501) | `s2_used_bits` | H 加全部八组实际长度，包含头部和锚点，排除字节填充。 |
 | [502](../rtl/uddc_channel_split.sv#L502) | `s2_window_addr_next` | 选中当前格式的八个物理地址。布线定义在 425–426。 |
-| [503–506](../rtl/uddc_channel_split.sv#L503-L506) | `s2_error_next` | 保留前级错误，拒绝零消耗或超出区域、有效前缀的包。反向已要求前缀完整。 |
+| [503–506](../rtl/uddc_channel_split.sv#L503-L506) | `s2_error_next` | 保留前级错误，拒绝零消耗或超出区域的包。已收位数下限按方向选择，pkg0 用包总长，pkg1 用区域容量。 |
 | [507](../rtl/uddc_channel_split.sv#L507) | `s2_size_bytes_next` | 加 7 后右移三位等于向上取整，最终错误由 641 清零。 |
 | [508–512](../rtl/uddc_channel_split.sv#L508-L512) | `layout_channel` | 按通道分别保留距外缘的起止距离，均为 8 位。 |
 | [513–514](../rtl/uddc_channel_split.sv#L513-L514) | `anchor_start_from_edge,anchor_end_from_edge` | 先加本通道之前的锚点宽度，再加自身宽度得到末端。 |
